@@ -195,11 +195,10 @@ func Check(query string) error {
 		case tokString:
 			// SQLite accepts a string literal where a table name is expected
 			// (`FROM 'file'`), so a literal in table position counts as one.
-			prev := ""
-			if i > 0 {
-				prev = toks[i-1].text
-			}
-			if prev == "from" || prev == "join" || prev == "," || prev == "." || prev == "into" {
+			// Table position is judged through any run of opening
+			// parentheses, which SQLite also accepts around a table:
+			// `FROM ('file')`, `FROM ((('file')))`, `JOIN ( 'file' )`.
+			if prev := tableContext(toks, i); prev == "from" || prev == "join" || prev == "," || prev == "." || prev == "into" {
 				if denied, why := IsDeniedTable(t.text); denied {
 					return fmt.Errorf("table %q is denied on this host: %s", t.text, why)
 				}
@@ -207,6 +206,18 @@ func Check(query string) error {
 		}
 	}
 	return nil
+}
+
+// tableContext returns the text of the nearest token before toks[i] that is
+// not an opening parenthesis, or "" when there is none.
+func tableContext(toks []token, i int) string {
+	for j := i - 1; j >= 0; j-- {
+		if toks[j].kind == tokPunct && toks[j].text == "(" {
+			continue
+		}
+		return toks[j].text
+	}
+	return ""
 }
 
 type tokKind int

@@ -121,3 +121,52 @@ func TestDenylistIsNotEmptyAndDocumented(t *testing.T) {
 		t.Fatal("denylist listing is incomplete")
 	}
 }
+
+// A denied table named by a string literal stays denied however many
+// parentheses wrap it; SQLite accepts every one of these as a table.
+func TestRefusesParenthesisedStringTable(t *testing.T) {
+	cases := []struct {
+		name  string
+		query string
+	}{
+		{"bare", "SELECT * FROM 'file'"},
+		{"one paren", "SELECT * FROM ('file')"},
+		{"one paren spaced", "SELECT * FROM ( 'file' )"},
+		{"nested twice", "SELECT * FROM (('file'))"},
+		{"nested thrice", "SELECT * FROM ((('curl')))"},
+		{"comment inside", "SELECT * FROM (/* x */'file')"},
+		{"comments between parens", "SELECT * FROM (/**/(-- c\n'hash'))"},
+		{"with where", "SELECT * FROM ('file') WHERE path = '/etc/shadow'"},
+		{"join", "SELECT * FROM users JOIN ('shell_history') USING (uid)"},
+		{"join nested", "SELECT * FROM users u LEFT JOIN (('authorized_keys')) k ON u.uid = k.uid"},
+		{"comma", "SELECT * FROM os_version, ('augeas')"},
+		{"comma nested", "SELECT * FROM os_version, ((('yara')))"},
+		{"inside join clause", "SELECT * FROM (users JOIN ('process_envs'))"},
+		{"schema qualified", "SELECT * FROM (main.'file')"},
+		{"subquery", "SELECT * FROM users WHERE uid IN (SELECT uid FROM ('keychain_items'))"},
+		{"cte", "WITH x AS (SELECT * FROM (('carves'))) SELECT * FROM x"},
+		{"family", "SELECT * FROM ('safari_history')"},
+		{"family nested", "SELECT * FROM (('chrome_cookies'))"},
+		{"upper case", "SELECT * FROM ('FILE')"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if err := Check(c.query); err == nil {
+				t.Errorf("Check(%q) = nil, want refused", c.query)
+			}
+		})
+	}
+}
+
+// The parenthesis rule does not refuse a denied name used as a plain value
+// (a literal after a comma is still treated as a table: coarse on purpose).
+func TestAllowsDeniedNameAsValueInParentheses(t *testing.T) {
+	for _, q := range []string{
+		"SELECT name FROM deb_packages WHERE (name = ('curl'))",
+		"SELECT lower(('file')) FROM time",
+	} {
+		if err := Check(q); err != nil {
+			t.Errorf("Check(%q) = %v, want allowed", q, err)
+		}
+	}
+}
