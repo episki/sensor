@@ -65,6 +65,9 @@ type Deps struct {
 	// HostPolicy reads the host owner's policy (zero: the platform path,
 	// owned by root).
 	HostPolicy collect.HostPolicyLoader
+	// CollectionBudget bounds one cycle's file collection (zero:
+	// DefaultCollectionBudget).
+	CollectionBudget time.Duration
 }
 
 func (d *Deps) fill() {
@@ -288,12 +291,15 @@ func sameStoredCreds(a, b *creds.Credentials) bool {
 }
 
 // forgetIdentity drops the identity and everything derived from it: the
-// server config, query results and schedule state, and any unsaved secret.
+// server config, query results, query and collection schedule state, and any
+// unsaved secret. Collection state is emptied, not unset, so the state file
+// (the old identity's) does not seed it again.
 func (s *Sensor) forgetIdentity() {
 	s.creds, s.client, s.cfg = nil, nil, nil
 	s.results = hostfacts.Results{}
 	s.lastRun = map[string]time.Time{}
 	s.queryState = map[string]*QueryState{}
+	s.collections = map[string]*CollectionState{}
 	s.softwareDirty, s.unsaved = false, false
 	s.nextRotateTry = time.Time{}
 	s.backoff.Reset()

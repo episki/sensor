@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"errors"
 	"sort"
 	"strings"
 )
@@ -25,17 +26,20 @@ type DirEntry struct {
 // FS is what a run needs from a filesystem. Paths are normalised spellings
 // ("/etc/x", "C:/Windows/x"). OSFS is the real one; tests use a fake.
 type FS interface {
-	// ReadDir lists a directory, sorted by name.
-	ReadDir(dir string) ([]DirEntry, error)
+	// ReadDir lists a directory, sorted by name. A directory with more than
+	// limit entries is ErrTooManyEntries, found without listing all of it.
+	ReadDir(dir string, limit int) ([]DirEntry, error)
 	// Stat follows symlinks and returns the target's type and size.
 	Stat(path string) (EntryType, int64, error)
 	// EvalSymlinks returns the real path.
 	EvalSymlinks(path string) (string, error)
 }
 
-// ReadFS is an FS a run can also read files from (OSFS).
+// ReadFS is an FS a run can also read files from (OSFS), and that can say
+// where a native path is in it (for Protected).
 type ReadFS interface {
 	FS
+	Locator
 	ReadFile(realPath string, max int) ([]byte, error)
 }
 
@@ -83,7 +87,10 @@ func (p Plan) Collected() []string {
 // segment may be a symlink and is followed (macOS /etc is one); a symlinked
 // directory reached by a wildcard or `**` is never descended. `**` descends at
 // most GlobstarMaxDepth levels.
-func PlanRun(fsys FS, os string, profile Patterns, host *HostPolicy, limits Limits) Plan {
+//
+// A file protected holds (the sensor's own files) is skipped as hard_deny
+// before anything else is decided about it.
+func PlanRun(fsys FS, os string, profile Patterns, host *HostPolicy, limits Limits, protected Protected) Plan {
 	if r := hostBlock(host, os); r != "" {
 		return Plan{Skipped: []Skip{{Path: "", Reason: r}}}
 	}
@@ -134,6 +141,10 @@ func PlanRun(fsys FS, os string, profile Patterns, host *HostPolicy, limits Limi
 		rp := ""
 		if real != path {
 			rp = real
+		}
+		if protected.Covers(path, real) {
+			plan.Skipped = append(plan.Skipped, Skip{Path: path, Reason: ReasonHardDeny, RealPath: rp, Detail: ProtectedDetail})
+			continue
 		}
 		d := Decide(os, path, real, profile, host, limits)
 		if !d.Allowed {
@@ -203,19 +214,22 @@ func (w *walker) add(path string) {
 	}
 }
 
+// ErrTooManyEntries: a directory listing passed the walk's remaining budget.
+var ErrTooManyEntries = errors.New("directory has more entries than the walk allows")
+
 func (w *walker) list(dir string) []DirEntry {
 	if w.capped {
 		return nil
 	}
-	entries, err := w.fs.ReadDir(dir)
+	entries, err := w.fs.ReadDir(dir, walkEntryCap-w.visited)
+	if errors.Is(err, ErrTooManyEntries) {
+		w.capped, w.cappedAt = true, w.pattern
+		return nil
+	}
 	if err != nil {
 		return nil
 	}
 	w.visited += len(entries)
-	if w.visited > walkEntryCap {
-		w.capped, w.cappedAt = true, w.pattern
-		return nil
-	}
 	return entries
 }
 

@@ -251,10 +251,13 @@ func (f *fakeFS) key(p string) string {
 	return f.fold(n)
 }
 
-func (f *fakeFS) ReadDir(dir string) ([]DirEntry, error) {
+func (f *fakeFS) ReadDir(dir string, limit int) ([]DirEntry, error) {
 	k := f.key(dir)
 	if e, ok := f.entries[k]; ok && e.Type != "dir" {
 		return nil, errors.New("not a directory")
+	}
+	if len(f.kids[k]) > limit {
+		return nil, ErrTooManyEntries
 	}
 	return f.kids[k], nil
 }
@@ -294,7 +297,7 @@ func (f *fakeFS) EvalSymlinks(p string) (string, error) {
 func TestVectorExpansions(t *testing.T) {
 	for _, v := range loadFixture(t).Expansions {
 		t.Run(v.Name, func(t *testing.T) {
-			plan := PlanRun(newFakeFS(t, v.OS, v.Entries), v.OS, v.Profile.patterns(), v.Host.policy(), v.Limits.apply())
+			plan := PlanRun(newFakeFS(t, v.OS, v.Entries), v.OS, v.Profile.patterns(), v.Host.policy(), v.Limits.apply(), Protected{})
 			got := plan.Collected()
 			if got == nil {
 				got = []string{}

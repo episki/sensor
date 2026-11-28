@@ -39,7 +39,22 @@ func Resolve(path string, trusted func(uid uint32) bool) (string, os.FileInfo, e
 	return w.resolve(path)
 }
 
-type walker struct{ trusted func(uint32) bool }
+// Dir is Resolve for a directory: every directory walked through, the one
+// named included, and every symlink followed must pass the same checks. It
+// returns the resolved directory.
+func Dir(path string, trusted func(uid uint32) bool) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s is not an absolute path", path)
+	}
+	w := walker{trusted: trusted, wantDir: true}
+	real, _, err := w.resolve(path)
+	return real, err
+}
+
+type walker struct {
+	trusted func(uint32) bool
+	wantDir bool
+}
 
 func (w walker) resolve(path string) (string, os.FileInfo, error) {
 	cur := "/"
@@ -98,8 +113,11 @@ func (w walker) resolve(path string) (string, os.FileInfo, error) {
 				return "", nil, err
 			}
 			cur = next
+			if w.wantDir && len(rest) == 0 {
+				return cur, fi, nil
+			}
 		default:
-			if len(rest) > 0 {
+			if len(rest) > 0 || w.wantDir {
 				return "", nil, fmt.Errorf("%s is not a directory", next)
 			}
 			if err := w.checkFile(next, fi); err != nil {
@@ -107,6 +125,11 @@ func (w walker) resolve(path string) (string, os.FileInfo, error) {
 			}
 			return next, fi, nil
 		}
+	}
+	if w.wantDir {
+		// The path ended on a directory already entered (/, or after ..).
+		fi, err := os.Lstat(cur)
+		return cur, fi, err
 	}
 	return "", nil, fmt.Errorf("%s is a directory, not a regular file", cur)
 }

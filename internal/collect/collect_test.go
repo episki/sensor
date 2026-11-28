@@ -46,7 +46,7 @@ func TestRealFilesystem(t *testing.T) {
 
 	fsys := NewOSFS(root)
 	profile := Patterns{Allow: []string{"/etc/*.conf", "/etc/*/a.conf"}, Deny: []string{"/etc/secret*.conf"}}
-	plan := PlanRun(fsys, Linux, profile, nil, DefaultLimits)
+	plan := PlanRun(fsys, Linux, profile, nil, DefaultLimits, Protected{})
 	if got, want := plan.Collected(), []string{"/etc/bin.conf", "/etc/ntp.conf"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("collected %q, want %q", got, want)
 	}
@@ -75,12 +75,12 @@ func TestRealFilesystem(t *testing.T) {
 
 	// A literally named symlinked directory is followed; its file is then
 	// judged by its real path, which is outside the allowlist.
-	lit := PlanRun(fsys, Linux, Patterns{Allow: []string{"/etc/linked/a.conf"}}, nil, DefaultLimits)
+	lit := PlanRun(fsys, Linux, Patterns{Allow: []string{"/etc/linked/a.conf"}}, nil, DefaultLimits, Protected{})
 	if len(lit.Collect) != 0 || !reflect.DeepEqual(lit.Skipped, []Skip{{Path: "/etc/linked/a.conf", Reason: ReasonNotAllowed, RealPath: "/opt/app/a.conf"}}) {
 		t.Fatalf("literal symlinked dir: %+v", lit)
 	}
 	// Reached by `**`, the symlinked directory is not descended at all.
-	deep := PlanRun(fsys, Linux, Patterns{Allow: []string{"/etc/**/a.conf"}}, nil, DefaultLimits)
+	deep := PlanRun(fsys, Linux, Patterns{Allow: []string{"/etc/**/a.conf"}}, nil, DefaultLimits, Protected{})
 	if len(deep.Collect) != 0 || len(deep.Skipped) != 0 {
 		t.Fatalf("** descended a symlinked dir: %+v", deep)
 	}
@@ -101,7 +101,7 @@ func TestOSFSRefusesLinksOutOfRoot(t *testing.T) {
 	write(t, filepath.Join(outside, "f.conf"), "x")
 	write(t, filepath.Join(root, "etc", "ntp.conf"), "x")
 	symlink(t, filepath.Join(outside, "f.conf"), filepath.Join(root, "etc", "f.conf"))
-	plan := PlanRun(NewOSFS(root), Linux, Patterns{Allow: []string{"/etc/*.conf"}}, nil, DefaultLimits)
+	plan := PlanRun(NewOSFS(root), Linux, Patterns{Allow: []string{"/etc/*.conf"}}, nil, DefaultLimits, Protected{})
 	if len(plan.Collect) != 1 || len(plan.Skipped) != 1 || plan.Skipped[0].Reason != ReasonUnreadable {
 		t.Fatalf("%+v", plan)
 	}
@@ -123,7 +123,7 @@ func TestWalkCap(t *testing.T) {
 		}
 		f.Close()
 	}
-	plan := PlanRun(NewOSFS(root), Linux, Patterns{Allow: []string{"/srv/*.conf"}}, nil, DefaultLimits)
+	plan := PlanRun(NewOSFS(root), Linux, Patterns{Allow: []string{"/srv/*.conf"}}, nil, DefaultLimits, Protected{})
 	if len(plan.Skipped) != 1 || plan.Skipped[0] != (Skip{Path: "/srv/*.conf", Reason: ReasonWalkCap}) {
 		t.Fatalf("%+v", plan.Skipped)
 	}

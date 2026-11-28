@@ -17,6 +17,10 @@ func DefaultHostPolicyPath() string {
 	return filepath.Join(pd, "episki", "sensor-policy.yaml")
 }
 
-// untrustedFile: on Windows the file's protection is %ProgramData%'s ACL
-// (writable by Administrators only by default); the owner is not checked yet.
+// On Windows the policy's owner and ACL, and those of the directories above
+// it, are not checked yet: the policy relies on %ProgramData%'s ACL. Ordinary
+// users may create folders there, so checking them with winacl (as config and
+// osquery do) is a known follow-up.
+func untrustedPath(string, func(uint32) bool) string      { return "" }
+func untrustedMissing(string, func(uint32) bool) string   { return "" }
 func untrustedFile(fs.FileInfo, func(uint32) bool) string { return "" }

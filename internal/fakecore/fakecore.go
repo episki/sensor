@@ -81,9 +81,12 @@ type Core struct {
 	// Prepares and Completes record each body.
 	Prepares, Completes []map[string]any
 	// Reports records each /collections body.
-	Reports  []map[string]any
-	pending  map[string]*pendingUpload
-	evidence int
+	Reports []map[string]any
+	// UploadStatus, when set, is what every storage upload answers
+	// (SetUploadStatus), to exercise a storage outage.
+	UploadStatus int
+	pending      map[string]*pendingUpload
+	evidence     int
 }
 
 // HeldFile is one collected file the fake has on record.
@@ -536,12 +539,23 @@ func (c *Core) filesPrepare(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// SetUploadStatus makes every storage upload answer status (0: normal).
+func (c *Core) SetUploadStatus(status int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.UploadStatus = status
+}
+
 func (c *Core) storageUpload(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.Uploads++
 	if r.Header.Get("Authorization") != "" {
 		c.UploadsWithAuth++
+	}
+	if c.UploadStatus != 0 {
+		fail(w, c.UploadStatus, "Storage unavailable", nil)
+		return
 	}
 	p := c.pending[r.PathValue("id")]
 	if p == nil || p.stored || r.URL.Query().Get("token") != "signed" || r.Header.Get("x-upsert") != "false" {

@@ -24,7 +24,11 @@ allow** (when the host has one), and matches **no deny in any layer**.
    keychains and credential stores (DPAPI, Credential Manager, the SAM /
    SECURITY / SYSTEM hives), browser profiles, `.env` files, shell history,
    `/proc`, `/sys`, `/dev`. The full list is `HardDeny` in
-   [internal/collect/spec.go](../internal/collect/spec.go).
+   [internal/collect/spec.go](../internal/collect/spec.go). The sensor's own
+   files are hard-denied too, wherever they are configured: its state
+   directory (credentials, their rotation temp files, state, cached server
+   config, logs) and its config file, as configured and with symlinks
+   resolved.
 2. **Host policy** (optional) — a file the host's owner pins locally. It can
    only **narrow**: its `allow` intersects the profile's, its `deny` is added.
 3. **Profile** — the admin's allow and deny patterns.
@@ -61,12 +65,20 @@ spellings are tried.
   are skipped as `file_cap`.
 - At most **1 MiB** per file (`too_large`), text only (a NUL byte is
   `not_text`), regular files only (`not_regular`).
-- The walk examines at most 50 000 directory entries per run (`walk_cap`).
+- The walk examines at most 50 000 directory entries per run (`walk_cap`),
+  and stops reading a directory as soon as it passes what is left.
+- A profile or host policy list holds at most **100** patterns; a longer one
+  is invalid.
+- One cycle spends at most 5 minutes collecting. When that is used up, the run
+  in progress stops filing (the rest of its files are skipped as
+  `upload_failed`, and the run is still reported) and further due profiles
+  wait for the next cycle. Three upload failures in a row stop a run too.
 - A symlinked directory is followed only when the pattern names it literally
   (macOS's `/etc` is one); one reached through `*` or `**` is never descended.
-- Files are opened read-only, without following a final symlink, and must be
-  the same file the path resolved to. The sensor runs no commands and writes
-  nothing.
+- Files are opened read-only, from exactly the real path that was decided on
+  (a symlink at any component fails the open), without blocking on a FIFO,
+  and must be the same regular file the path resolved to. The sensor runs no
+  commands and writes nothing.
 
 ## What is sent
 
@@ -105,11 +117,14 @@ start with `*`: `- "**/sshd_config"`. In double quotes a backslash is written
 as is. Host patterns follow the deny-pattern rules (absolute or `**/`).
 
 **It fails closed.** If the file exists but cannot be read or parsed, has an
-unknown key, a tab, an invalid pattern, is a symlink, or (on Linux and macOS)
-is not owned by root or is group- or world-writable, the sensor collects
-**nothing** and reports `host_policy_invalid` until it is fixed. On Windows the
-file is protected by `%ProgramData%`'s ACL (Administrators only by default);
-the sensor does not yet check the file's owner there. The file is re-read on
+unknown key, a tab, an invalid pattern, a `null` where a list or boolean
+belongs, is a symlink, or (on Linux and macOS) is not owned by root, is group-
+or world-writable, or sits below a directory someone other than root could
+change, the sensor collects **nothing** and reports `host_policy_invalid`
+until it is fixed. A *missing* policy counts as "no policy" only when no one
+but root could have removed it: its nearest existing directory and every one
+above must pass the same check. On Windows the sensor does not yet check the
+file's or its directories' owner and ACL. The file is re-read on
 every run, so an edit takes effect on the next one. `episki-sensor status`
 shows each profile's last run and the host policy state (`none`, `applied`,
 `invalid`, `disabled`).

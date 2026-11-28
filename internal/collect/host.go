@@ -38,12 +38,15 @@ func (l HostPolicyLoader) Load() (*HostPolicy, string) {
 	if path == "" {
 		path = DefaultHostPolicyPath()
 	}
-	lst, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, HostPolicyNone
-	}
 	invalid := func(why string) (*HostPolicy, string) {
 		return &HostPolicy{Invalid: true, Detail: why}, HostPolicyInvalid
+	}
+	lst, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if why := untrustedMissing(path, l.AllowOwner); why != "" {
+			return invalid("missing, and someone else could have removed it: " + why)
+		}
+		return nil, HostPolicyNone
 	}
 	if err != nil {
 		return invalid("cannot stat: " + err.Error())
@@ -51,14 +54,27 @@ func (l HostPolicyLoader) Load() (*HostPolicy, string) {
 	if !lst.Mode().IsRegular() {
 		return invalid("not a regular file (a symlink or something else)")
 	}
-	if why := untrustedFile(lst, l.AllowOwner); why != "" {
+	if why := untrustedPath(path, l.AllowOwner); why != "" {
 		return invalid(why)
 	}
-	f, err := os.Open(path)
+	// Open without following a final symlink or blocking on a FIFO, then
+	// judge what was opened: the checks above are on the path, and the path
+	// can change in between.
+	f, err := openNoFollow(path)
 	if err != nil {
 		return invalid("cannot open: " + err.Error())
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return invalid("cannot stat: " + err.Error())
+	}
+	if !fi.Mode().IsRegular() || !os.SameFile(fi, lst) {
+		return invalid("changed while it was being opened")
+	}
+	if why := untrustedFile(fi, l.AllowOwner); why != "" {
+		return invalid(why)
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxHostPolicyBytes+1))
 	if err != nil {
 		return invalid("cannot read: " + err.Error())
@@ -93,13 +109,53 @@ func Status(h *HostPolicy, os string) string {
 	return HostPolicyApplied
 }
 
+// hostFileJSON is the JSON form. Raw messages tell a key that is absent from
+// one that is null: null is not a list or a boolean, and is refused rather
+// than read as "absent", which would lift a restriction.
 type hostFileJSON struct {
-	Version    *int `json:"version"`
-	Collection *struct {
-		Enabled *bool     `json:"enabled"`
-		Allow   *[]string `json:"allow"`
-		Deny    *[]string `json:"deny"`
-	} `json:"collection"`
+	Version    *int            `json:"version"`
+	Collection json.RawMessage `json:"collection"`
+}
+
+type hostCollectionJSON struct {
+	Enabled json.RawMessage `json:"enabled"`
+	Allow   json.RawMessage `json:"allow"`
+	Deny    json.RawMessage `json:"deny"`
+}
+
+// present: the key was given (a null counts as given).
+func present(r json.RawMessage) bool { return r != nil }
+
+// strictDecode decodes one JSON value into v, refusing unknown fields, null
+// and anything after the value.
+func strictDecode(r json.RawMessage, v any) error {
+	if bytes.Equal(bytes.TrimSpace(r), []byte("null")) {
+		return errors.New("null is not allowed")
+	}
+	dec := json.NewDecoder(bytes.NewReader(r))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("trailing data")
+	}
+	return nil
+}
+
+func stringList(r json.RawMessage) ([]string, error) {
+	var items []*string
+	if err := strictDecode(r, &items); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if it == nil {
+			return nil, errors.New("null is not a pattern")
+		}
+		out = append(out, *it)
+	}
+	return out, nil
 }
 
 // ParseHostPolicy parses a host policy file: a strict subset of YAML (or JSON):
@@ -119,28 +175,40 @@ func ParseHostPolicy(data []byte) (*HostPolicy, error) {
 	trimmed := bytes.TrimSpace(data)
 	if bytes.HasPrefix(trimmed, []byte("{")) {
 		var j hostFileJSON
-		dec := json.NewDecoder(bytes.NewReader(trimmed))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&j); err != nil {
+		if err := strictDecode(trimmed, &j); err != nil {
 			return nil, fmt.Errorf("invalid JSON: %w", err)
-		}
-		if dec.More() {
-			return nil, errors.New("trailing data after the JSON object")
 		}
 		if j.Version == nil || *j.Version != 1 {
 			return nil, errors.New("version must be 1")
 		}
 		h := &HostPolicy{}
-		if c := j.Collection; c != nil {
-			if c.Enabled != nil && !*c.Enabled {
-				h.Disabled = true
+		if !present(j.Collection) {
+			return h, nil
+		}
+		var c hostCollectionJSON
+		if err := strictDecode(j.Collection, &c); err != nil {
+			return nil, fmt.Errorf("collection: %w", err)
+		}
+		if present(c.Enabled) {
+			var enabled bool
+			if err := strictDecode(c.Enabled, &enabled); err != nil {
+				return nil, fmt.Errorf("collection.enabled must be true or false: %w", err)
 			}
-			if c.Allow != nil {
-				h.HasAllow, h.Allow = true, append([]string{}, *c.Allow...)
+			h.Disabled = !enabled
+		}
+		if present(c.Allow) {
+			items, err := stringList(c.Allow)
+			if err != nil {
+				return nil, fmt.Errorf("collection.allow must be a list of strings: %w", err)
 			}
-			if c.Deny != nil {
-				h.Deny = append([]string{}, *c.Deny...)
+			h.HasAllow, h.Allow = true, items
+		}
+		if present(c.Deny) {
+			items, err := stringList(c.Deny)
+			if err != nil {
+				return nil, fmt.Errorf("collection.deny must be a list of strings: %w", err)
 			}
+			h.Deny = items
 		}
 		return h, nil
 	}
@@ -282,7 +350,8 @@ func parseHostYAML(src string) (*HostPolicy, error) {
 			}
 			version = true
 		case "collection":
-			if val != "" {
+			if val != "" || i+1 >= len(lines) || lines[i+1].indent == 0 {
+				// An empty `collection:` is YAML null, not an empty mapping.
 				return fail(l, "collection must be a mapping")
 			}
 			child := -1

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -39,6 +40,16 @@ func (f *OSFS) native(p string) string {
 	return filepath.Join(f.root, n)
 }
 
+// nativeReal is native for a real path: under the root's own real path, so
+// the result has no symlinks in it.
+func (f *OSFS) nativeReal(p string) string {
+	n := filepath.FromSlash(p)
+	if f.root == "" {
+		return n
+	}
+	return filepath.Join(f.rootReal, n)
+}
+
 func typeOf(m fs.FileMode) EntryType {
 	switch {
 	case m&fs.ModeSymlink != 0:
@@ -52,16 +63,34 @@ func typeOf(m fs.FileMode) EntryType {
 	}
 }
 
-// ReadDir implements FS.
-func (f *OSFS) ReadDir(dir string) ([]DirEntry, error) {
-	entries, err := os.ReadDir(f.native(dir))
+// readDirBatch is how many entries ReadDir asks the OS for at a time.
+const readDirBatch = 256
+
+// ReadDir implements FS. It reads in batches and stops as soon as the listing
+// passes limit, so a huge directory costs at most limit entries of memory.
+func (f *OSFS) ReadDir(dir string, limit int) ([]DirEntry, error) {
+	d, err := os.Open(f.native(dir))
 	if err != nil {
 		return nil, err
 	}
-	out := make([]DirEntry, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, DirEntry{Name: e.Name(), Type: typeOf(e.Type())})
+	defer d.Close()
+	var out []DirEntry
+	for {
+		batch, err := d.ReadDir(readDirBatch)
+		for _, e := range batch {
+			if len(out) >= limit {
+				return nil, ErrTooManyEntries
+			}
+			out = append(out, DirEntry{Name: e.Name(), Type: typeOf(e.Type())})
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 
@@ -93,6 +122,35 @@ func (f *OSFS) EvalSymlinks(p string) (string, error) {
 	return "/" + filepath.ToSlash(rel), nil
 }
 
+// Locate implements Locator: native as given and with its symlinks resolved,
+// each in this filesystem's namespace (under a test root, only what lies
+// inside it).
+func (f *OSFS) Locate(native string) []string {
+	abs, err := filepath.Abs(native)
+	if err != nil {
+		return nil
+	}
+	forms := []string{abs}
+	if r, err := filepath.EvalSymlinks(abs); err == nil && r != abs {
+		forms = append(forms, r)
+	}
+	var out []string
+	for _, p := range forms {
+		if f.root == "" {
+			out = append(out, filepath.ToSlash(p))
+			continue
+		}
+		for _, base := range []string{f.root, f.rootReal} {
+			rel, err := filepath.Rel(base, p)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			out = append(out, "/"+filepath.ToSlash(rel))
+		}
+	}
+	return out
+}
+
 // ErrNotText: the content carries a NUL byte.
 var ErrNotText = errors.New("not a text file")
 
@@ -102,12 +160,13 @@ var ErrTooLarge = errors.New("file is larger than the limit")
 // ErrChanged: what was opened is not the file that was decided on.
 var ErrChanged = errors.New("file changed while it was being opened")
 
-// ReadFile reads the real path a plan decided on, read-only: without following
-// a final symlink (O_NOFOLLOW where the OS has it), refusing anything but a
-// regular file that is the same file the path names, and reading at most
-// max+1 bytes. Content with a NUL byte is ErrNotText.
+// ReadFile reads the real path a plan decided on, read-only: from exactly
+// that path (no symlink or junction at any component, see openResolved),
+// without blocking on a FIFO, refusing anything but a regular file that is
+// the same file the path names, and reading at most max+1 bytes. Content with
+// a NUL byte is ErrNotText.
 func (f *OSFS) ReadFile(realPath string, max int) ([]byte, error) {
-	native := f.native(realPath)
+	native := f.nativeReal(realPath)
 	lst, err := os.Lstat(native)
 	if err != nil {
 		return nil, err
@@ -115,7 +174,7 @@ func (f *OSFS) ReadFile(realPath string, max int) ([]byte, error) {
 	if !lst.Mode().IsRegular() {
 		return nil, ErrChanged
 	}
-	file, err := openNoFollow(native)
+	file, err := openResolved(native)
 	if err != nil {
 		return nil, err
 	}

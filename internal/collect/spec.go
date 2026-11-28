@@ -462,7 +462,12 @@ func skipDecision(reason, layer, pattern string) Decision {
 	return Decision{Reason: reason, Layer: layer, Pattern: pattern}
 }
 
+// patternsValid: every pattern is valid and there are at most
+// MaxPatternsPerList of them, so the work Decide does per file stays bounded.
 func patternsValid(list []string, os, kind string) bool {
+	if len(list) > DefaultLimits.MaxPatternsPerList {
+		return false
+	}
 	for _, p := range list {
 		if ValidatePattern(p, os, kind) != "" {
 			return false
