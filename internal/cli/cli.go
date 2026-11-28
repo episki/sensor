@@ -269,6 +269,13 @@ func loadCommon(name string, args []string, env Env, extra func(fs *flag.FlagSet
 func cmdRun(args []string, env Env) error {
 	cfg, err := loadCommon("run", args, env, nil)
 	if err != nil {
+		// Main prints err to stderr. A Windows service has no stderr, so the
+		// refusal (an untrusted config file, say) also goes to the service log
+		// in the default state directory: the service must not stop silently.
+		if w, closeLog := service.LogWriter(env.Stderr, config.DefaultStateDir()); w != env.Stderr {
+			redact.NewLogger(w, redact.ParseLevel("info"), true).Error("not starting: cannot load the local config", "err", err)
+			closeLog()
+		}
 		return err
 	}
 	w, closeLog := service.LogWriter(env.Stderr, cfg.StateDir)

@@ -5,7 +5,6 @@ package creds
 import (
 	"fmt"
 	"os"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -71,7 +70,7 @@ func secureDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := notReparse(dir, true); err != nil {
+	if err := winacl.NotReparse(dir, true); err != nil {
 		return err
 	}
 	sd, err := windows.GetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
@@ -85,31 +84,13 @@ func secureDir(dir string) error {
 	if !winacl.Trusted(owner) && !isCurrentUser(owner) {
 		return fmt.Errorf("%s is owned by %s, not SYSTEM or Administrators, so another user may control it; remove it and enroll again", dir, winacl.Describe(owner))
 	}
-	return applySDDL(dir, dirSDDL)
+	return winacl.SetAdminOwned(dir, dirSDDL)
 }
 
 // secureFile gives a file just written the credentials' owner and DACL
 // (Administrators; SYSTEM and Administrators only), so checkFile accepts it
 // whoever wrote it.
-func secureFile(path string) error { return applySDDL(path, fileSDDL) }
-
-func applySDDL(path, sddl string) error {
-	sd, err := windows.SecurityDescriptorFromString(sddl)
-	if err != nil {
-		return err
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return err
-	}
-	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
-	if err != nil {
-		return err
-	}
-	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		admins, nil, dacl, nil)
-}
+func secureFile(path string) error { return winacl.SetAdminOwned(path, fileSDDL) }
 
 // checkFile accepts only a regular file (not a reparse point) owned by a
 // trusted principal whose DACL lets nobody else read or change it. DPAPI's
@@ -118,32 +99,11 @@ func checkFile(path string) error {
 	if _, err := os.Lstat(path); err != nil {
 		return err
 	}
-	if err := notReparse(path, false); err != nil {
+	if err := winacl.NotReparse(path, false); err != nil {
 		return fmt.Errorf("refusing credentials file %s: %w", path, err)
 	}
 	if err := winacl.CheckPath(path, winacl.ReadRights|winacl.ModifyRights, winacl.Trusted); err != nil {
 		return fmt.Errorf("refusing credentials file: %w", err)
-	}
-	return nil
-}
-
-func notReparse(path string, wantDir bool) error {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	attrs, ok := fi.Sys().(*syscall.Win32FileAttributeData)
-	if !ok {
-		return fmt.Errorf("%s: cannot read its attributes", path)
-	}
-	if attrs.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return fmt.Errorf("%s is a reparse point (junction or symlink)", path)
-	}
-	if wantDir && !fi.IsDir() {
-		return fmt.Errorf("%s is not a directory", path)
-	}
-	if !wantDir && !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
 	}
 	return nil
 }

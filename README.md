@@ -104,7 +104,13 @@ under **Assets > Sensors**.
 
 ## Configuration
 
-Optional JSON file (unknown keys are rejected):
+Optional JSON file (unknown keys are rejected). Because it can name the
+osqueryi binary and the state directory, the sensor refuses to start with a
+config file that someone other than an administrator could have written: on
+Linux and macOS the file and every directory above it must be owned by root
+(or the sensor's user) and not be group- or world-writable; on Windows it
+must be owned by SYSTEM or Administrators, writable by no one else, and not
+a symlink or junction.
 
 | OS | Path |
 |---|---|
