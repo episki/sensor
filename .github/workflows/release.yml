@@ -114,7 +114,21 @@ jobs:
           xcrun stapler staple "$PKG"
           rm -f "$RUNNER_TEMP/notary.p8"
 
-      - name: attach .pkg to the draft release
+      # GoReleaser wrote checksums.txt before this job built the .pkg, so the
+      # final (signed, stapled) package's SHA-256 is added here and the
+      # manifest re-uploaded with it. Re-running replaces the .pkg's line.
+      - name: attach .pkg and its checksum to the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$GITHUB_REF_NAME" ./*.pkg --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          PKG="episki-sensor_${VERSION}_darwin_universal.pkg"
+          test -f "$PKG"
+          SUMS="$RUNNER_TEMP/sums"
+          mkdir -p "$SUMS/old"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern checksums.txt --dir "$SUMS/old"
+          awk -v pkg="$PKG" '$2 != pkg' "$SUMS/old/checksums.txt" > "$SUMS/checksums.txt"
+          shasum -a 256 "$PKG" >> "$SUMS/checksums.txt"
+          (cd "$SUMS" && grep -F "  $PKG" checksums.txt) | (cd "$GITHUB_WORKSPACE" && shasum -a 256 -c -)
+          gh release upload "$GITHUB_REF_NAME" "$PKG" "$SUMS/checksums.txt" --repo "$GITHUB_REPOSITORY" --clobber
