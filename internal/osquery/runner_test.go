@@ -23,6 +23,7 @@ func TestMain(m *testing.M) {
 
 func fakeOsqueryi() int {
 	_ = os.WriteFile("argv.txt", []byte(strings.Join(os.Args[1:], "\x00")), 0o600)
+	_ = os.WriteFile("argv0.txt", []byte(os.Args[0]), 0o600)
 	if os.Args[1] == "--version" {
 		fmt.Println("osqueryi version 5.13.1")
 		return 0

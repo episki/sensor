@@ -52,8 +52,16 @@ type Runner struct {
 
 // Available reports whether Path points at an acceptable binary.
 func (r *Runner) Available() error {
+	_, err := r.binary()
+	return err
+}
+
+// binary checks Path and returns the resolved file to execute. Executing the
+// resolved path, not Path, means a link changed after the check cannot
+// redirect the exec.
+func (r *Runner) binary() (string, error) {
 	if r == nil || r.Path == "" {
-		return ErrUnavailable
+		return "", ErrUnavailable
 	}
 	return checkBinary(r.Path)
 }
@@ -89,7 +97,8 @@ func (r *Runner) Version(ctx context.Context) (string, error) {
 }
 
 func (r *Runner) exec(ctx context.Context, args ...string) ([]byte, error) {
-	if err := r.Available(); err != nil {
+	bin, err := r.binary()
+	if err != nil {
 		return nil, err
 	}
 	timeout := r.Timeout
@@ -99,7 +108,7 @@ func (r *Runner) exec(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, r.Path, args...)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = minimalEnv(r.WorkDir)
 	if r.WorkDir != "" {
 		if err := os.MkdirAll(r.WorkDir, 0o700); err == nil {
@@ -117,7 +126,7 @@ func (r *Runner) exec(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.Stderr = stderr
 	cmd.WaitDelay = 5 * time.Second
 
-	err := cmd.Run()
+	err = cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("osqueryi timed out after %s", timeout)
 	}
