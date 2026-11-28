@@ -9,13 +9,17 @@
 //     sensor runs as a root launchd daemon, which has no login keychain; the
 //     System keychain needs cgo (Security.framework) or shelling out to
 //     /usr/bin/security, and the sensor does neither in v1.
-//   - Windows: a file under %ProgramData%\episki-sensor whose directory ACL
-//     allows only SYSTEM and Administrators, with the content encrypted by
-//     DPAPI (machine scope, so the service and an elevated installer can both
-//     read it, but a copy taken off the machine cannot be decrypted).
+//   - Windows: a file under %ProgramData%\episki-sensor, owned by
+//     Administrators, whose ACL (and its directory's) allows only SYSTEM and
+//     Administrators, with the content encrypted by DPAPI (machine scope, so
+//     the service and an elevated installer can both read it, but a copy
+//     taken off the machine cannot be decrypted). A directory someone else
+//     created first, or a junction, is refused.
 //
 // Load refuses a file that is a symlink, is readable by group or others, or is
-// owned by someone else (Unix), rather than trusting it.
+// owned by someone else (Unix), or that is a reparse point, is not owned by
+// SYSTEM/Administrators or that anyone else may read or change (Windows),
+// rather than trusting it.
 //
 // Writes are atomic (temp file, fsync, rename), so a crash mid-rotation leaves
 // either the old credentials or the new ones, never a torn file.
@@ -178,6 +182,9 @@ func writeAtomic(path string, data []byte) error {
 		return err
 	}
 	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := secureFile(tmp); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {

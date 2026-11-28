@@ -48,9 +48,17 @@ One process per query: `osqueryi --json --disable_extensions=true "<sql>"`,
 60 s timeout (configurable), 32 MiB output cap, minimal environment, working
 directory and `$HOME` under the state dir. osquery extensions are disabled, so
 only built-in tables exist. osqueryi is looked for next to the sensor binary,
-then in osquery's standard install locations, never on `$PATH`; it is refused
-if it (or its directory) is writable by others. Without osqueryi the sensor
-still checks in with native facts and `osquery_version: null`.
+then in osquery's standard install locations, never on `$PATH`. Whether found
+or configured, it is refused unless only root (or the sensor's own user) can
+change what the path names: on Unix the binary, every directory from `/` down
+and every symlink followed must have a trusted owner and not be writable by
+group or others (a sticky directory such as `/tmp` is allowed when the entry
+taken from it has a trusted owner); on Windows the binary, the directory
+holding it (DLLs load from there) and every directory above, along both the
+configured and the reparse-resolved path, must be owned by SYSTEM,
+Administrators or TrustedInstaller with no ACE letting anyone else replace
+them. The resolved path is what runs. Without osqueryi the sensor still checks
+in with native facts and `osquery_version: null`.
 
 ## The local guard (default deny)
 

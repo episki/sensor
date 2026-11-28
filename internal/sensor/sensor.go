@@ -204,11 +204,9 @@ func (s *Sensor) failure(err error) time.Duration {
 	case protocol.IsUnauthorized(err):
 		s.state.CredentialsRejected = true
 		s.d.Log.Error("the server rejected this sensor's credentials (revoked in episki?); re-enroll with a new token", "sensor_id", s.creds.SensorID)
+		// ensureCreds re-reads the store every cycle, so a re-enrollment is
+		// picked up without a restart.
 		s.cfg = nil
-		if !s.unsaved {
-			// Reload next cycle, so a re-enrollment is picked up without a restart.
-			s.creds, s.client = nil, nil
-		}
 		return Jitter(rejectedWait, 0.2, s.d.Rand)
 	case protocol.IsNotFound(err):
 		s.d.Log.Error("the sensor API is not available for this sensor's workspace (feature not enabled?)")
@@ -229,11 +227,40 @@ func (s *Sensor) recordError(err error) {
 	s.state.LastErrorAt = s.d.Now()
 }
 
+// ensureCreds reads the stored identity at the start of every cycle and
+// reconciles it with the one in memory, so that credentials deleted
+// (`uninstall-credentials`) or replaced (`enroll --force`) while the service
+// runs take effect at the next cycle boundary:
+//
+//   - deleted: the identity, its config and its results are dropped, and the
+//     sensor waits for an enrollment. Nothing it does later recreates the
+//     file, so an uninstall is not undone by the next rotation;
+//   - replaced: the new identity is adopted and everything derived from the
+//     old one is reset;
+//   - behind memory only because a save failed (s.unsaved, same sensor): the
+//     in-memory copy, which holds a rotated secret the server now expects, is
+//     kept and the save is retried;
+//   - unreadable or refused (corrupt, wrong owner or mode): the cycle does
+//     not run, and the in-memory copy is kept for the next attempt.
 func (s *Sensor) ensureCreds() error {
-	if s.creds != nil && s.client != nil {
-		return nil
-	}
 	c, err := s.d.Store.Load()
+	if s.creds != nil {
+		switch {
+		case err == nil && sameStoredCreds(c, s.creds):
+			return nil
+		case err == nil && s.unsaved && c.Server == s.creds.Server && c.SensorID == s.creds.SensorID:
+			return nil
+		case errors.Is(err, creds.ErrNotEnrolled):
+			s.d.Log.Warn("stored credentials were removed; dropping this sensor's identity", "sensor_id", s.creds.SensorID)
+			s.forgetIdentity()
+			return err
+		case err != nil:
+			return fmt.Errorf("re-reading stored credentials: %w", err)
+		default:
+			s.d.Log.Warn("stored credentials were replaced; adopting them", "previous_sensor_id", s.creds.SensorID, "sensor_id", c.SensorID)
+			s.forgetIdentity()
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -244,6 +271,28 @@ func (s *Sensor) ensureCreds() error {
 	s.creds, s.client = c, s.d.NewClient(origin)
 	s.state.Server, s.state.SensorID = origin, c.SensorID
 	return nil
+}
+
+// sameStoredCreds reports whether two copies hold the same identity and
+// secrets (timestamps aside, which a JSON round trip may re-encode).
+func sameStoredCreds(a, b *creds.Credentials) bool {
+	return a.Server == b.Server && a.AllowInsecureLocalhost == b.AllowInsecureLocalhost &&
+		a.SensorID == b.SensorID && a.Secret == b.Secret &&
+		a.PendingSecret == b.PendingSecret && a.PreviousSecret == b.PreviousSecret
+}
+
+// forgetIdentity drops the identity and everything derived from it: the
+// server config, query results and schedule state, and any unsaved secret.
+func (s *Sensor) forgetIdentity() {
+	s.creds, s.client, s.cfg = nil, nil, nil
+	s.results = hostfacts.Results{}
+	s.lastRun = map[string]time.Time{}
+	s.queryState = map[string]*QueryState{}
+	s.softwareDirty, s.unsaved = false, false
+	s.nextRotateTry = time.Time{}
+	s.backoff.Reset()
+	s.state.Server, s.state.SensorID, s.state.PolicyVersion = "", "", ""
+	s.state.CredentialsRejected = false
 }
 
 func (s *Sensor) detectOsquery(ctx context.Context) {
@@ -515,7 +564,9 @@ func feedsCheckin(name string) bool {
 
 // softwareReady: every software query that applies here has a fresh,
 // successful result. Anything less would send a partial list, and a list
-// replaces the full set server-side.
+// replaces the full set server-side. A query the local guard refused counts
+// as missing, not as absent: skipping it would let the other queries' rows
+// stand in for the whole inventory.
 func (s *Sensor) softwareReady() bool {
 	if !s.softwareDirty || !s.osqueryOK() || s.cfg == nil {
 		return false
@@ -526,10 +577,7 @@ func (s *Sensor) softwareReady() bool {
 			continue
 		}
 		qs := s.queryState[q.Name]
-		if qs == nil || qs.Refused != "" {
-			continue
-		}
-		if qs.Error != "" {
+		if qs == nil || qs.Refused != "" || qs.Error != "" {
 			return false
 		}
 		if _, ok := s.results[q.Name]; !ok {

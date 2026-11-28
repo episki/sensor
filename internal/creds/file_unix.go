@@ -62,6 +62,10 @@ func ownedByMe(fi os.FileInfo) error {
 	return nil
 }
 
+// secureFile: on Unix the 0600 mode set at creation and the owner (the
+// writer) are what checkFile requires; nothing more to do.
+func secureFile(string) error { return nil }
+
 func syncDir(dir string) {
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
