@@ -256,7 +256,7 @@ Unknown optional fields are omitted, never sent empty.
 |---|---|---|
 | Linux, containers | `/var/lib/episki-sensor/credentials.json` | file `0600`, dir `0700`, owned by the sensor's user; refused if group/world-readable, a symlink, or owned by someone else |
 | macOS | `/Library/Application Support/episki-sensor/credentials.json` | same as Linux (root). The sensor runs as a launchd daemon, which has no login keychain; the System keychain needs cgo or `/usr/bin/security`, and v1 does neither (see README *Security model*). |
-| Windows | `%ProgramData%\episki-sensor\credentials.dpapi` | directory DACL: SYSTEM + Administrators only (protected, not inherited); content encrypted with DPAPI (machine scope, fixed entropy) |
+| Windows | `%ProgramData%\episki-sensor\credentials.dpapi` | directory and file owned by Administrators, DACL SYSTEM + Administrators only (protected, not inherited); a directory owned by another user or a junction is refused, as is a file anyone else may read or change; content encrypted with DPAPI (machine scope, fixed entropy) |
 
 `EPISKI_SENSOR_STATE_DIR` moves all of it.
 
