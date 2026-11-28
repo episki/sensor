@@ -1,0 +1,120 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  goreleaser:
+    # Linux runner: GoReleaser cross-compiles every target (CGO off), signs
+    # and notarizes the macOS binary with quill when APPLE_* secrets exist,
+    # builds deb/rpm and the image, and creates a DRAFT release.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # draft GitHub release
+      packages: write   # ghcr.io image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: test
+        run: go test -race -count=1 ./...
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Unset secrets are empty, and notarize.macos.enabled is false then.
+          APPLE_SIGN_P12: ${{ secrets.APPLE_SIGN_P12 }}
+          APPLE_SIGN_P12_PASSWORD: ${{ secrets.APPLE_SIGN_P12_PASSWORD }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-universal
+          path: dist/episki-sensor-macos_darwin_all/episki-sensor
+          if-no-files-found: error
+
+      # Windows Authenticode signing lands with EAOS-321; until then Windows
+      # binaries are unsigned. The gate is kept visible on purpose.
+      - name: sign Windows binaries (EAOS-321)
+        if: ${{ vars.WINDOWS_SIGNING_ENABLED == 'true' }}
+        run: |
+          echo "Windows signing is not implemented yet (EAOS-321)" >&2
+          exit 1
+
+  macos-pkg:
+    needs: goreleaser
+    runs-on: macos-latest
+    permissions:
+      contents: write   # upload the .pkg to the draft release
+    env:
+      HAS_INSTALLER_CERT: ${{ secrets.APPLE_INSTALLER_P12 != '' }}
+      HAS_NOTARY: ${{ secrets.APPLE_NOTARY_KEY != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-universal
+          path: build
+
+      - name: import installer certificate
+        if: ${{ env.HAS_INSTALLER_CERT == 'true' }}
+        env:
+          APPLE_INSTALLER_P12: ${{ secrets.APPLE_INSTALLER_P12 }}
+          APPLE_INSTALLER_P12_PASSWORD: ${{ secrets.APPLE_INSTALLER_P12_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          PW="$(openssl rand -hex 16)"
+          security create-keychain -p "$PW" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$PW" "$KC"
+          echo "$APPLE_INSTALLER_P12" | base64 --decode > "$RUNNER_TEMP/installer.p12"
+          security import "$RUNNER_TEMP/installer.p12" -k "$KC" -P "$APPLE_INSTALLER_P12_PASSWORD" -T /usr/bin/productsign
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/installer.p12"
+
+      - name: build .pkg (signed only when the installer identity is set)
+        env:
+          APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          chmod +x build/episki-sensor
+          packaging/macos/build-pkg.sh "$VERSION" build/episki-sensor "episki-sensor_${VERSION}_darwin_universal.pkg"
+
+      - name: notarize .pkg
+        if: ${{ env.HAS_NOTARY == 'true' && env.HAS_INSTALLER_CERT == 'true' }}
+        env:
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          echo "$APPLE_NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          PKG="$(ls ./*.pkg)"
+          xcrun notarytool submit "$PKG" --key "$RUNNER_TEMP/notary.p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" --wait
+          xcrun stapler staple "$PKG"
+          rm -f "$RUNNER_TEMP/notary.p8"
+
+      - name: attach .pkg to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" ./*.pkg --repo "$GITHUB_REPOSITORY" --clobber

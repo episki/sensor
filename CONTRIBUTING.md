@@ -1,0 +1,33 @@
+# Contributing
+
+Thanks for helping. A few ground rules keep the sensor trustworthy:
+
+1. **Read-only stays read-only.** Changes that start a process other than
+   `osqueryi`, write to the host, or open a listening port will not be
+   accepted outside a reviewed design (see *Future: tasks* in
+   `docs/protocol.md`).
+2. **The guard only gets stricter by default.** Loosening
+   `internal/sqlguard` (removing a denied table or pattern) needs a security
+   rationale in the PR and a test that shows what is still refused.
+3. **No new dependencies without a reason.** The binary depends only on the
+   Go standard library and `golang.org/x/sys`.
+4. **The wire protocol is documented.** A change to request or response
+   shapes updates `docs/protocol.md` and `internal/fakecore` in the same PR.
+
+## Development
+
+```sh
+make test        # gofmt check, go vet, staticcheck, go test -race ./...
+make cross       # builds every release target
+```
+
+Run against a local episki with:
+
+```sh
+EPISKI_SENSOR_STATE_DIR=$PWD/.state go run ./cmd/episki-sensor enroll \
+  --server http://localhost:3000 --insecure-localhost --token-file token.txt
+EPISKI_SENSOR_STATE_DIR=$PWD/.state EPISKI_SENSOR_LOG_FORMAT=text go run ./cmd/episki-sensor run
+```
+
+Commits follow Conventional Commits (`feat:`, `fix:`, `chore:`), lowercase.
+Report vulnerabilities privately (see SECURITY.md), not in issues.

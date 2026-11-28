@@ -1,0 +1,521 @@
+// Package sensor is the service loop behind `episki-sensor run`, and
+// enrollment behind `episki-sensor enroll`.
+//
+// One cycle: (re)fetch the server config when its policy_version changed, run
+// the scheduled osquery queries that are due (each through the local guard),
+// rotate the secret when it is due, and check in. Failures back off with
+// jitter; nothing in a cycle can end the process.
+package sensor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"time"
+
+	"github.com/episki/sensor/internal/config"
+	"github.com/episki/sensor/internal/creds"
+	"github.com/episki/sensor/internal/hostfacts"
+	"github.com/episki/sensor/internal/osquery"
+	"github.com/episki/sensor/internal/protocol"
+	"github.com/episki/sensor/internal/sqlguard"
+	"github.com/episki/sensor/internal/version"
+)
+
+// QueryRunner is what the loop needs from osquery (a fake in tests).
+type QueryRunner interface {
+	Available() error
+	Run(ctx context.Context, sql string) ([]osquery.Row, error)
+	Version(ctx context.Context) (string, error)
+}
+
+// Timing bounds.
+const (
+	MinCheckinInterval = time.Minute
+	MinQueryInterval   = time.Minute
+	notEnrolledWait    = time.Minute
+	rejectedWait       = time.Hour
+	disabledWait       = time.Hour
+	rotateRetryWait    = time.Hour
+	backoffBase        = 10 * time.Second
+	backoffMax         = 30 * time.Minute
+)
+
+// Deps are the sensor's collaborators.
+type Deps struct {
+	Store     creds.Store
+	Runner    QueryRunner // nil or unavailable: native facts only
+	Native    func() hostfacts.Native
+	Config    *config.Config
+	Log       *slog.Logger
+	StateDir  string
+	Now       func() time.Time
+	Rand      func() float64
+	NewClient func(origin string) *protocol.Client
+	// OsqueryPath is reported in status only.
+	OsqueryPath string
+}
+
+func (d *Deps) fill() {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if d.Native == nil {
+		d.Native = hostfacts.CollectNative
+	}
+	if d.NewClient == nil {
+		d.NewClient = protocol.NewClient
+	}
+	if d.Log == nil {
+		d.Log = slog.New(slog.DiscardHandler)
+	}
+	if d.Config == nil {
+		d.Config = &config.Config{RotateIntervalHours: config.DefaultRotateIntervalHours, QueryTimeoutSeconds: config.DefaultQueryTimeoutSeconds}
+	}
+}
+
+// Sensor holds the loop's in-memory state.
+type Sensor struct {
+	d       Deps
+	creds   *creds.Credentials
+	client  *protocol.Client
+	cfg     *protocol.Config
+	backoff Backoff
+
+	osqueryVersion *string
+	results        hostfacts.Results // rows of the queries that feed check-in
+	lastRun        map[string]time.Time
+	queryState     map[string]*QueryState
+	softwareDirty  bool
+	unsaved        bool // rotated secret not yet persisted
+	nextRotateTry  time.Time
+	state          State
+}
+
+// New builds a sensor.
+func New(d Deps) *Sensor {
+	d.fill()
+	return &Sensor{
+		d:          d,
+		backoff:    Backoff{Base: backoffBase, Max: backoffMax, rand: d.Rand},
+		results:    hostfacts.Results{},
+		lastRun:    map[string]time.Time{},
+		queryState: map[string]*QueryState{},
+	}
+}
+
+// Run loops until ctx is done. It never returns early on errors.
+func (s *Sensor) Run(ctx context.Context) error {
+	s.d.Log.Info("episki-sensor starting", "version", version.Version, "osquery", s.d.OsqueryPath != "")
+	for {
+		wait := s.safeCycle(ctx)
+		s.state.NextCheckinAt = s.d.Now().Add(wait)
+		s.saveState()
+		select {
+		case <-ctx.Done():
+			s.d.Log.Info("episki-sensor stopping")
+			return nil
+		case <-time.After(wait):
+		}
+	}
+}
+
+// safeCycle runs one cycle and turns a panic into a logged, backed-off error,
+// so a bug in one cycle cannot crash-loop the service.
+func (s *Sensor) safeCycle(ctx context.Context) (wait time.Duration) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.recordError(fmt.Errorf("internal error: %v", r))
+			wait = s.backoff.Next()
+		}
+	}()
+	return s.Cycle(ctx)
+}
+
+// Cycle performs one cycle and returns how long to wait before the next.
+func (s *Sensor) Cycle(ctx context.Context) time.Duration {
+	if err := s.ensureCreds(); err != nil {
+		if errors.Is(err, creds.ErrNotEnrolled) {
+			s.d.Log.Warn("not enrolled; waiting for credentials", "store", s.d.Store.Location())
+		} else {
+			s.recordError(err)
+		}
+		return Jitter(notEnrolledWait, 0.2, s.d.Rand)
+	}
+	if s.unsaved {
+		s.persist("retrying save of rotated secret")
+	}
+	if s.osqueryVersion == nil {
+		s.detectOsquery(ctx)
+	}
+
+	if s.cfg == nil {
+		if err := s.fetchConfig(ctx); err != nil {
+			return s.failure(err)
+		}
+	}
+	s.maybeRotate(ctx)
+	s.runDueQueries(ctx)
+
+	resp, err := s.checkin(ctx)
+	if err != nil {
+		return s.failure(err)
+	}
+	s.backoff.Reset()
+	s.state.CredentialsRejected = false
+	s.state.LastError = ""
+	if resp.PolicyVersion != "" && s.cfg != nil && resp.PolicyVersion != s.cfg.PolicyVersion {
+		s.d.Log.Info("server policy changed; refetching config", "policy_version", resp.PolicyVersion)
+		s.cfg = nil
+		return Jitter(5*time.Second, 0.5, s.d.Rand)
+	}
+	next := time.Duration(resp.NextCheckinSeconds) * time.Second
+	if next <= 0 && s.cfg != nil {
+		next = time.Duration(s.cfg.CheckinIntervalSeconds) * time.Second
+	}
+	return Jitter(s.interval(next), 0.1, s.d.Rand)
+}
+
+func (s *Sensor) interval(server time.Duration) time.Duration {
+	if server < MinCheckinInterval {
+		server = MinCheckinInterval
+	}
+	if max := time.Duration(config.MaxCheckinIntervalSeconds) * time.Second; server > max {
+		server = max
+	}
+	return s.d.Config.EffectiveCheckinInterval(server)
+}
+
+func (s *Sensor) failure(err error) time.Duration {
+	s.recordError(err)
+	switch {
+	case protocol.IsUnauthorized(err):
+		s.state.CredentialsRejected = true
+		s.d.Log.Error("the server rejected this sensor's credentials (revoked, or a rotation was lost); re-enroll with a new token", "sensor_id", s.creds.SensorID)
+		s.cfg = nil
+		if !s.unsaved {
+			// Reload next cycle, so a re-enrollment is picked up without a restart.
+			s.creds, s.client = nil, nil
+		}
+		return Jitter(rejectedWait, 0.2, s.d.Rand)
+	case protocol.IsNotFound(err):
+		s.d.Log.Error("the sensor API is not available for this sensor's workspace (feature not enabled?)")
+		s.cfg = nil
+		return Jitter(disabledWait, 0.2, s.d.Rand)
+	case protocol.IsRetryable(err):
+		return s.backoff.Next()
+	default:
+		// A 4xx that retrying will not fix (a 400 means this build and the
+		// server disagree). Do not hammer; wait out a normal interval.
+		return Jitter(s.interval(15*time.Minute), 0.1, s.d.Rand)
+	}
+}
+
+func (s *Sensor) recordError(err error) {
+	s.d.Log.Warn("cycle failed", "err", err, "failures", s.backoff.Failures())
+	s.state.LastError = err.Error()
+	s.state.LastErrorAt = s.d.Now()
+}
+
+func (s *Sensor) ensureCreds() error {
+	if s.creds != nil && s.client != nil {
+		return nil
+	}
+	c, err := s.d.Store.Load()
+	if err != nil {
+		return err
+	}
+	origin, err := protocol.ValidateServer(c.Server, c.AllowInsecureLocalhost)
+	if err != nil {
+		return fmt.Errorf("stored server is not acceptable: %w", err)
+	}
+	s.creds, s.client = c, s.d.NewClient(origin)
+	s.state.Server, s.state.SensorID = origin, c.SensorID
+	return nil
+}
+
+func (s *Sensor) detectOsquery(ctx context.Context) {
+	empty := ""
+	s.osqueryVersion = &empty
+	s.state.OsqueryPath = s.d.OsqueryPath
+	if s.d.Runner == nil {
+		s.state.OsqueryError = osquery.ErrUnavailable.Error()
+		return
+	}
+	if err := s.d.Runner.Available(); err != nil {
+		s.state.OsqueryError = err.Error()
+		s.d.Log.Warn("osquery unavailable; reporting native host facts only", "err", err)
+		return
+	}
+	v, err := s.d.Runner.Version(ctx)
+	if err != nil {
+		s.state.OsqueryError = err.Error()
+		s.d.Log.Warn("osqueryi did not report a version; reporting native host facts only", "err", err)
+		return
+	}
+	s.osqueryVersion = &v
+	s.state.OsqueryVersion, s.state.OsqueryError = v, ""
+}
+
+func (s *Sensor) osqueryOK() bool { return s.osqueryVersion != nil && *s.osqueryVersion != "" }
+
+// withAuth calls fn with the current secret, falling back to the previous one
+// inside its grace window. It is where "keep the old secret until the new one
+// works" is decided.
+func (s *Sensor) withAuth(fn func(secret string) error) error {
+	err := fn(s.creds.Secret)
+	if err == nil {
+		if s.creds.PreviousSecret != "" {
+			s.d.Log.Info("rotated secret confirmed; dropping the previous one")
+			s.creds.PreviousSecret, s.creds.PreviousValidUntil = "", time.Time{}
+			s.persist("confirming rotated secret")
+		}
+		return nil
+	}
+	if !protocol.IsUnauthorized(err) || s.creds.PreviousSecret == "" || s.d.Now().After(s.creds.PreviousValidUntil) {
+		return err
+	}
+	if perr := fn(s.creds.PreviousSecret); perr != nil {
+		return err
+	}
+	// The new secret does not work and the old one does: the rotation did not
+	// take. Go back to the old secret.
+	s.d.Log.Warn("rotated secret was rejected but the previous one works; reverting")
+	s.creds.Secret, s.creds.PreviousSecret, s.creds.PreviousValidUntil = s.creds.PreviousSecret, "", time.Time{}
+	s.persist("reverting rotation")
+	return nil
+}
+
+func (s *Sensor) persist(why string) {
+	if err := s.d.Store.Save(s.creds); err != nil {
+		s.unsaved = true
+		s.d.Log.Error("could not save credentials; keeping them in memory and retrying", "why", why, "err", err)
+		return
+	}
+	s.unsaved = false
+}
+
+func (s *Sensor) fetchConfig(ctx context.Context) error {
+	var cfg *protocol.Config
+	err := s.withAuth(func(secret string) error {
+		var e error
+		cfg, e = s.client.Config(ctx, secret)
+		return e
+	})
+	if err != nil {
+		return fmt.Errorf("fetching config: %w", err)
+	}
+	if cfg.SensorID != "" && cfg.SensorID != s.creds.SensorID {
+		s.d.Log.Warn("server config names a different sensor id", "stored", s.creds.SensorID, "server", cfg.SensorID)
+	}
+	if len(cfg.CollectionProfiles) > 0 {
+		// Default deny: this build has no file collection.
+		s.d.Log.Warn("server sent collection profiles; this sensor version does not collect files and ignores them", "count", len(cfg.CollectionProfiles))
+	}
+	s.cfg = cfg
+	s.state.PolicyVersion = cfg.PolicyVersion
+	if err := writeJSON(s.d.StateDir, configFile, cfg); err != nil {
+		s.d.Log.Debug("could not cache server config", "err", err)
+	}
+	s.d.Log.Info("config loaded", "policy_version", cfg.PolicyVersion, "queries", len(cfg.Osquery.Schedule))
+	return nil
+}
+
+func (s *Sensor) maybeRotate(ctx context.Context) {
+	now := s.d.Now()
+	last := s.creds.RotatedAt
+	if last.IsZero() {
+		last = s.creds.EnrolledAt
+	}
+	if now.Sub(last) < s.d.Config.RotateInterval() || now.Before(s.nextRotateTry) || s.creds.PreviousSecret != "" {
+		return
+	}
+	resp, err := s.client.Rotate(ctx, s.creds.Secret)
+	if err != nil {
+		s.nextRotateTry = now.Add(rotateRetryWait)
+		if protocol.IsRotateRequiresCurrent(err) {
+			s.d.Log.Error("server says the stored secret is no longer current (an earlier rotation response was lost); this sensor will need re-enrollment once the grace window ends", "err", err)
+		} else {
+			s.d.Log.Warn("secret rotation failed; will retry", "err", err)
+		}
+		return
+	}
+	until, perr := time.Parse(time.RFC3339Nano, resp.PreviousValidUntil)
+	if perr != nil {
+		until = now.Add(10 * time.Minute)
+	}
+	s.creds.PreviousSecret, s.creds.PreviousValidUntil = s.creds.Secret, until
+	s.creds.Secret, s.creds.RotatedAt = resp.Secret, now
+	s.state.LastRotatedAt = now
+	s.persist("rotation")
+	s.d.Log.Info("secret rotated; previous secret kept until the new one is confirmed", "previous_valid_until", until)
+}
+
+// runDueQueries runs every scheduled query for this platform whose interval
+// has elapsed. Rows of queries that feed the check-in are kept; for the rest
+// only a row count is kept.
+func (s *Sensor) runDueQueries(ctx context.Context) {
+	if s.cfg == nil {
+		return
+	}
+	now := s.d.Now()
+	seen := map[string]bool{}
+	for _, q := range s.cfg.Osquery.Schedule {
+		seen[q.Name] = true
+		qs := s.queryState[q.Name]
+		if qs == nil {
+			qs = &QueryState{Name: q.Name}
+			s.queryState[q.Name] = qs
+		}
+		if !hostfacts.PlatformMatches(q.Platform) {
+			qs.Skipped = "platform " + q.Platform
+			continue
+		}
+		if err := sqlguard.Check(q.Query); err != nil {
+			if qs.Refused == "" {
+				s.d.Log.Warn("refusing server query", "name", q.Name, "reason", err)
+			}
+			qs.Refused = err.Error()
+			continue
+		}
+		qs.Refused, qs.Skipped = "", ""
+		if !s.osqueryOK() {
+			qs.Skipped = "osquery unavailable"
+			continue
+		}
+		interval := time.Duration(q.Interval) * time.Second
+		if interval < MinQueryInterval {
+			interval = MinQueryInterval
+		}
+		if last, ok := s.lastRun[q.Name]; ok && now.Sub(last) < interval {
+			continue
+		}
+		rows, err := s.d.Runner.Run(ctx, q.Query)
+		qs.LastRun = now
+		if err != nil {
+			qs.Error = err.Error()
+			delete(s.lastRun, q.Name) // retry next cycle
+			s.d.Log.Warn("query failed", "name", q.Name, "err", err)
+			continue
+		}
+		s.lastRun[q.Name] = now
+		qs.Error, qs.Rows = "", len(rows)
+		if feedsCheckin(q.Name) {
+			s.results[q.Name] = rows
+			if hostfacts.IsSoftwareQuery(q.Name) {
+				s.softwareDirty = true
+			}
+		}
+	}
+	for name := range s.queryState {
+		if !seen[name] {
+			delete(s.queryState, name)
+			delete(s.lastRun, name)
+			delete(s.results, name)
+		}
+	}
+}
+
+func feedsCheckin(name string) bool {
+	switch name {
+	case hostfacts.QSystemInfo, hostfacts.QOSVersion, hostfacts.QInterfaceAddresses, hostfacts.QInterfaceDetails:
+		return true
+	}
+	return hostfacts.IsSoftwareQuery(name)
+}
+
+// softwareReady: every software query that applies here has a fresh,
+// successful result. Anything less would send a partial list, and a list
+// replaces the full set server-side.
+func (s *Sensor) softwareReady() bool {
+	if !s.softwareDirty || !s.osqueryOK() || s.cfg == nil {
+		return false
+	}
+	found := false
+	for _, q := range s.cfg.Osquery.Schedule {
+		if !hostfacts.IsSoftwareQuery(q.Name) || !hostfacts.PlatformMatches(q.Platform) {
+			continue
+		}
+		qs := s.queryState[q.Name]
+		if qs == nil || qs.Refused != "" {
+			continue
+		}
+		if qs.Error != "" {
+			return false
+		}
+		if _, ok := s.results[q.Name]; !ok {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func strPtr(s string) *string { return &s }
+
+func (s *Sensor) checkin(ctx context.Context) (*protocol.CheckinResponse, error) {
+	req := protocol.CheckinRequest{
+		Host:          hostfacts.Facts(s.results, s.d.Native(), s.creds.HardwareUUID),
+		SensorVersion: strPtr(version.Version),
+	}
+	if s.osqueryOK() {
+		req.OsqueryVersion = s.osqueryVersion
+	}
+	if req.Host.HardwareUUID == "" {
+		return nil, errors.New("no hardware identity available; re-enroll")
+	}
+	sending := s.softwareReady()
+	if sending {
+		sw, truncated := hostfacts.Software(s.results)
+		if truncated {
+			s.d.Log.Warn("software list truncated to the server's limit", "limit", protocol.MaxSoftware)
+		}
+		req.Software = &sw
+	}
+
+	var resp *protocol.CheckinResponse
+	send := func() error {
+		return s.withAuth(func(secret string) error {
+			var e error
+			resp, e = s.client.Checkin(ctx, secret, req)
+			return e
+		})
+	}
+	err := send()
+	if err != nil && sending && protocol.IsPayloadTooLarge(err) {
+		s.d.Log.Warn("check-in too large for the server; checking in without the software list this time", "software", len(*req.Software))
+		req.Software, sending = nil, false
+		s.softwareDirty = false // try again when the software queries next run
+		err = send()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("check-in: %w", err)
+	}
+	now := s.d.Now()
+	s.state.LastCheckinAt = now
+	if sending {
+		s.softwareDirty = false
+		s.state.LastSoftwareSentAt = now
+		s.state.LastSoftwareCount = len(*req.Software)
+	}
+	s.d.Log.Info("checked in", "software_sent", sending, "osquery", s.osqueryOK())
+	return resp, nil
+}
+
+func (s *Sensor) saveState() {
+	s.state.UpdatedAt = s.d.Now()
+	s.state.SensorVersion = version.Version
+	s.state.Queries = s.state.Queries[:0]
+	for _, qs := range s.queryState {
+		s.state.Queries = append(s.state.Queries, *qs)
+	}
+	sort.Slice(s.state.Queries, func(i, j int) bool { return s.state.Queries[i].Name < s.state.Queries[j].Name })
+	if err := writeJSON(s.d.StateDir, stateFile, s.state); err != nil {
+		s.d.Log.Debug("could not write state", "err", err)
+	}
+}
+
+// SaveState writes the status file (tests and the CLI's one-shot paths).
+func (s *Sensor) SaveState() { s.saveState() }

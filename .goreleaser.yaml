@@ -1,0 +1,131 @@
+# GoReleaser v2. Unsigned builds work with no secrets set; each signing step
+# turns on only when its secrets are present.
+version: 2
+project_name: episki-sensor
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - id: episki-sensor
+    main: ./cmd/episki-sensor
+    binary: episki-sensor
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/episki/sensor/internal/version.Version={{ .Version }}
+      - -X github.com/episki/sensor/internal/version.Commit={{ .FullCommit }}
+      - -X github.com/episki/sensor/internal/version.Date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+universal_binaries:
+  - id: episki-sensor-macos
+    ids: [episki-sensor]
+    name_template: episki-sensor
+    replace: true
+
+# macOS code signing + notarization of the binary (quill, runs on any OS).
+# Enabled only when the secrets exist; the .pkg is signed in release.yml.
+notarize:
+  macos:
+    - enabled: '{{ isEnvSet "APPLE_SIGN_P12" }}'
+      ids: [episki-sensor-macos]
+      sign:
+        certificate: "{{ .Env.APPLE_SIGN_P12 }}"
+        password: "{{ .Env.APPLE_SIGN_P12_PASSWORD }}"
+      notarize:
+        issuer_id: "{{ .Env.APPLE_NOTARY_ISSUER_ID }}"
+        key_id: "{{ .Env.APPLE_NOTARY_KEY_ID }}"
+        key: "{{ .Env.APPLE_NOTARY_KEY }}"
+        wait: true
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ if eq .Os \"darwin\" }}universal{{ else }}{{ .Arch }}{{ end }}"
+    files:
+      - LICENSE
+      - README.md
+      - SECURITY.md
+      - docs/*
+      - src: packaging/windows/*.ps1
+        dst: windows
+      - src: packaging/macos/uninstall.sh
+        dst: macos/uninstall.sh
+
+nfpms:
+  - id: linux-packages
+    ids: [episki-sensor]
+    package_name: episki-sensor
+    vendor: episki
+    homepage: https://github.com/episki/sensor
+    maintainer: episki <security@episki.com>
+    description: Read-only endpoint sensor that reports device inventory to episki (osquery-based).
+    license: Apache-2.0
+    formats: [deb, rpm]
+    bindir: /usr/bin
+    # osqueryi from osquery's own repositories is used when present; a pinned
+    # copy under /opt/episki-sensor/bin is a TODO (docs/packaging.md).
+    recommends: [osquery]
+    contents:
+      - src: packaging/systemd/episki-sensor.service
+        dst: /usr/lib/systemd/system/episki-sensor.service
+        file_info:
+          mode: 0644
+      - dst: /var/lib/episki-sensor
+        type: dir
+        file_info:
+          mode: 0700
+      - dst: /etc/episki-sensor
+        type: dir
+        file_info:
+          mode: 0755
+    scripts:
+      postinstall: packaging/nfpm/postinstall.sh
+      preremove: packaging/nfpm/preremove.sh
+      postremove: packaging/nfpm/postremove.sh
+
+dockers_v2:
+  - id: image
+    ids: [episki-sensor]
+    dockerfile: Dockerfile
+    extra_files: [packaging/docker/state]
+    images: [ghcr.io/episki/sensor]
+    tags: ["{{ .Version }}"]
+    platforms: [linux/amd64, linux/arm64]
+    labels:
+      org.opencontainers.image.source: https://github.com/episki/sensor
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: Apache-2.0
+      org.opencontainers.image.description: episki sensor (read-only device inventory)
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+sboms:
+  - artifacts: archive
+    disable: '{{ not (isEnvSet "SYFT_ENABLED") }}'
+
+changelog:
+  use: github
+  sort: asc
+
+release:
+  github:
+    owner: episki
+    name: sensor
+  # A human publishes the release after checking the artifacts.
+  draft: true
+  prerelease: auto
+  # The macOS .pkg is added to this draft by release.yml's macos-pkg job.

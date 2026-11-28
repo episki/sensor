@@ -1,0 +1,488 @@
+// Package cli is the episki-sensor command line.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/episki/sensor/internal/config"
+	"github.com/episki/sensor/internal/creds"
+	"github.com/episki/sensor/internal/hostfacts"
+	"github.com/episki/sensor/internal/osquery"
+	"github.com/episki/sensor/internal/protocol"
+	"github.com/episki/sensor/internal/redact"
+	"github.com/episki/sensor/internal/sensor"
+	"github.com/episki/sensor/internal/service"
+	"github.com/episki/sensor/internal/sqlguard"
+	"github.com/episki/sensor/internal/version"
+)
+
+const usage = `episki-sensor: reports this device's inventory to episki, read-only.
+
+Usage:
+  episki-sensor enroll --server https://<episki origin> --token epe_...
+  episki-sensor run
+  episki-sensor status [--json]
+  episki-sensor queries [--json] [--fetch]
+  episki-sensor version
+  episki-sensor uninstall-credentials [--yes]
+
+Common flags:
+  --config <path>   local config file (default: platform path; see README)
+
+Enroll flags:
+  --server <origin>        episki origin, https only (env EPISKI_SENSOR_SERVER)
+  --token <epe_...>        enrollment token (prefer --token-file or env
+                           EPISKI_SENSOR_ENROLL_TOKEN: argv is visible to ps)
+  --token-file <path>      read the token from a file
+  --insecure-localhost     allow http://localhost for development
+  --force                  replace existing credentials
+`
+
+// Env is everything the CLI touches outside itself, injectable for tests.
+type Env struct {
+	Stdout, Stderr io.Writer
+	Getenv         func(string) string
+	// NewStore overrides the credential store (tests).
+	NewStore func(stateDir string) creds.Store
+	// RunService overrides service.Run (tests).
+	RunService func(func(ctx context.Context) error) error
+	Stdin      io.Reader
+}
+
+func (e *Env) fill() {
+	if e.Stdout == nil {
+		e.Stdout = os.Stdout
+	}
+	if e.Stderr == nil {
+		e.Stderr = os.Stderr
+	}
+	if e.Getenv == nil {
+		e.Getenv = os.Getenv
+	}
+	if e.NewStore == nil {
+		e.NewStore = func(dir string) creds.Store { return creds.NewFileStore(dir) }
+	}
+	if e.RunService == nil {
+		e.RunService = service.Run
+	}
+	if e.Stdin == nil {
+		e.Stdin = os.Stdin
+	}
+}
+
+// Main runs the CLI and returns the process exit code.
+func Main(args []string, env Env) int {
+	env.fill()
+	if len(args) == 0 {
+		fmt.Fprint(env.Stderr, usage)
+		return 2
+	}
+	cmd, rest := args[0], args[1:]
+	var err error
+	switch cmd {
+	case "enroll":
+		err = cmdEnroll(rest, env)
+	case "run":
+		err = cmdRun(rest, env)
+	case "status":
+		err = cmdStatus(rest, env)
+	case "queries":
+		err = cmdQueries(rest, env)
+	case "version", "--version", "-v":
+		fmt.Fprintln(env.Stdout, version.String())
+	case "uninstall-credentials":
+		err = cmdUninstall(rest, env)
+	case "help", "--help", "-h":
+		fmt.Fprint(env.Stdout, usage)
+	default:
+		fmt.Fprintf(env.Stderr, "unknown command %q\n\n%s", cmd, usage)
+		return 2
+	}
+	if err != nil {
+		var ue usageError
+		if errors.As(err, &ue) {
+			fmt.Fprintf(env.Stderr, "episki-sensor %s: %s\n", cmd, redact.String(err.Error()))
+			return 2
+		}
+		fmt.Fprintf(env.Stderr, "episki-sensor %s: %s\n", cmd, redact.String(err.Error()))
+		return 1
+	}
+	return 0
+}
+
+type usageError struct{ error }
+
+func usagef(format string, a ...any) error { return usageError{fmt.Errorf(format, a...)} }
+
+func newFlagSet(name string, env Env) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	return fs
+}
+
+func parse(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return usageError{err}
+	}
+	if fs.NArg() > 0 {
+		return usagef("unexpected argument %q", fs.Arg(0))
+	}
+	return nil
+}
+
+// EnrollOptions are the parsed enroll flags.
+type EnrollOptions struct {
+	ConfigPath string
+	Server     string
+	Token      string
+	Insecure   bool
+	Force      bool
+}
+
+// ParseEnroll parses and validates enroll's flags (no I/O beyond --token-file).
+func ParseEnroll(args []string, env Env) (*EnrollOptions, *config.Config, error) {
+	env.fill()
+	fs := newFlagSet("enroll", env)
+	o := &EnrollOptions{}
+	var tokenFile string
+	fs.StringVar(&o.ConfigPath, "config", "", "config file")
+	fs.StringVar(&o.Server, "server", "", "episki origin")
+	fs.StringVar(&o.Token, "token", "", "enrollment token")
+	fs.StringVar(&tokenFile, "token-file", "", "file holding the enrollment token")
+	fs.BoolVar(&o.Insecure, "insecure-localhost", false, "allow http://localhost")
+	fs.BoolVar(&o.Force, "force", false, "replace existing credentials")
+	if err := parse(fs, args); err != nil {
+		return nil, nil, err
+	}
+	cfg, err := config.Load(o.ConfigPath, env.Getenv)
+	if err != nil {
+		return nil, nil, err
+	}
+	if o.Server == "" {
+		o.Server = cfg.Server
+	}
+	if o.Server == "" {
+		return nil, nil, usagef("--server is required")
+	}
+	if _, err := protocol.ValidateServer(o.Server, o.Insecure); err != nil {
+		return nil, nil, usageError{err}
+	}
+	if o.Token != "" && tokenFile != "" {
+		return nil, nil, usagef("use --token or --token-file, not both")
+	}
+	if tokenFile != "" {
+		b, err := os.ReadFile(tokenFile)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading token file: %w", err)
+		}
+		o.Token = strings.TrimSpace(string(b))
+	}
+	if o.Token == "" {
+		o.Token = strings.TrimSpace(env.Getenv(config.EnvEnrollToken))
+	}
+	if o.Token == "" {
+		return nil, nil, usagef("an enrollment token is required (--token, --token-file or %s)", config.EnvEnrollToken)
+	}
+	if !protocol.IsEnrollmentToken(o.Token) {
+		return nil, nil, usagef("the enrollment token has the wrong shape (expected epe_ followed by 43 characters)")
+	}
+	return o, cfg, nil
+}
+
+func logger(cfg *config.Config, w io.Writer, defaultJSON bool) *slog.Logger {
+	useJSON := defaultJSON
+	switch cfg.LogFormat {
+	case "json":
+		useJSON = true
+	case "text":
+		useJSON = false
+	}
+	return redact.NewLogger(w, redact.ParseLevel(cfg.LogLevel), useJSON)
+}
+
+func runner(cfg *config.Config) (*osquery.Runner, string) {
+	path := cfg.ResolveOsqueryi()
+	if path == "" {
+		return nil, ""
+	}
+	return &osquery.Runner{Path: path, Timeout: cfg.QueryTimeout(), WorkDir: cfg.StateDir + string(os.PathSeparator) + "osquery"}, path
+}
+
+func deps(env Env, cfg *config.Config, log *slog.Logger) sensor.Deps {
+	r, path := runner(cfg)
+	d := sensor.Deps{
+		Store:       env.NewStore(cfg.StateDir),
+		Config:      cfg,
+		Log:         log,
+		StateDir:    cfg.StateDir,
+		OsqueryPath: path,
+	}
+	if r != nil {
+		d.Runner = r
+	}
+	return d
+}
+
+func cmdEnroll(args []string, env Env) error {
+	o, cfg, err := ParseEnroll(args, env)
+	if err != nil {
+		return err
+	}
+	log := logger(cfg, env.Stderr, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	c, err := sensor.Enroll(ctx, sensor.EnrollOptions{
+		Server: o.Server, Token: o.Token, AllowInsecureLocalhost: o.Insecure, Force: o.Force,
+	}, deps(env, cfg, log))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(env.Stdout, "Enrolled. sensor_id=%s server=%s credentials=%s\n", c.SensorID, c.Server, env.NewStore(cfg.StateDir).Location())
+	fmt.Fprintln(env.Stdout, "Start the service (or run `episki-sensor run`) to begin checking in.")
+	return nil
+}
+
+func loadCommon(name string, args []string, env Env, extra func(fs *flag.FlagSet)) (*config.Config, error) {
+	fs := newFlagSet(name, env)
+	var path string
+	fs.StringVar(&path, "config", "", "config file")
+	if extra != nil {
+		extra(fs)
+	}
+	if err := parse(fs, args); err != nil {
+		return nil, err
+	}
+	return config.Load(path, env.Getenv)
+}
+
+func cmdRun(args []string, env Env) error {
+	cfg, err := loadCommon("run", args, env, nil)
+	if err != nil {
+		return err
+	}
+	w, closeLog := service.LogWriter(env.Stderr, cfg.StateDir)
+	defer closeLog()
+	log := logger(cfg, w, true)
+	s := sensor.New(deps(env, cfg, log))
+	return env.RunService(s.Run)
+}
+
+// StatusOptions are the parsed status flags.
+type StatusOptions struct{ JSON bool }
+
+func cmdStatus(args []string, env Env) error {
+	var o StatusOptions
+	cfg, err := loadCommon("status", args, env, func(fs *flag.FlagSet) { fs.BoolVar(&o.JSON, "json", false, "print JSON") })
+	if err != nil {
+		return err
+	}
+	store := env.NewStore(cfg.StateDir)
+	c, cerr := store.Load()
+	st, serr := sensor.LoadState(cfg.StateDir)
+	_, osqPath := runner(cfg)
+
+	out := map[string]any{
+		"version":     version.Version,
+		"credentials": store.Location(),
+		"osqueryi":    osqPath,
+	}
+	switch {
+	case cerr == nil:
+		out["enrolled"] = true
+		out["server"] = c.Server
+		out["sensor_id"] = c.SensorID
+		out["secret"] = redact.Hint(c.Secret)
+		out["enrolled_at"] = c.EnrolledAt
+		if !c.RotatedAt.IsZero() {
+			out["rotated_at"] = c.RotatedAt
+		}
+	case errors.Is(cerr, creds.ErrNotEnrolled):
+		out["enrolled"] = false
+	default:
+		out["enrolled"] = false
+		out["credentials_error"] = cerr.Error()
+	}
+	if serr == nil {
+		out["state"] = st
+	}
+	if o.JSON {
+		enc := json.NewEncoder(env.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+	}
+	tw := tabwriter.NewWriter(env.Stdout, 0, 2, 2, ' ', 0)
+	keys := []string{"version", "enrolled", "server", "sensor_id", "secret", "enrolled_at", "rotated_at", "credentials", "credentials_error", "osqueryi"}
+	for _, k := range keys {
+		if v, ok := out[k]; ok && v != "" {
+			fmt.Fprintf(tw, "%s:\t%v\n", k, v)
+		}
+	}
+	if st != nil {
+		fmt.Fprintf(tw, "osquery_version:\t%s\n", orDash(st.OsqueryVersion))
+		if st.OsqueryError != "" {
+			fmt.Fprintf(tw, "osquery_error:\t%s\n", st.OsqueryError)
+		}
+		fmt.Fprintf(tw, "policy_version:\t%s\n", orDash(st.PolicyVersion))
+		fmt.Fprintf(tw, "last_checkin:\t%s\n", timeOrDash(st.LastCheckinAt))
+		fmt.Fprintf(tw, "next_checkin:\t%s\n", timeOrDash(st.NextCheckinAt))
+		fmt.Fprintf(tw, "last_software_sent:\t%s (%d packages)\n", timeOrDash(st.LastSoftwareSentAt), st.LastSoftwareCount)
+		if st.CredentialsRejected {
+			fmt.Fprintf(tw, "credentials_rejected:\ttrue (re-enroll with a new token)\n")
+		}
+		if st.LastError != "" {
+			fmt.Fprintf(tw, "last_error:\t%s (%s)\n", st.LastError, timeOrDash(st.LastErrorAt))
+		}
+	} else {
+		fmt.Fprintf(tw, "state:\tno state yet (is the service running?)\n")
+	}
+	return tw.Flush()
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func timeOrDash(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.Local().Format(time.RFC3339)
+}
+
+// QueriesOptions are the parsed queries flags.
+type QueriesOptions struct{ JSON, Fetch bool }
+
+type queryLine struct {
+	Source      string `json:"source"`
+	Name        string `json:"name"`
+	Platform    string `json:"platform"`
+	Interval    int    `json:"interval_seconds,omitempty"`
+	RunsHere    bool   `json:"runs_on_this_host"`
+	Refused     string `json:"refused_by_local_guard,omitempty"`
+	Query       string `json:"query"`
+	Description string `json:"description,omitempty"`
+}
+
+func cmdQueries(args []string, env Env) error {
+	var o QueriesOptions
+	cfg, err := loadCommon("queries", args, env, func(fs *flag.FlagSet) {
+		fs.BoolVar(&o.JSON, "json", false, "print JSON")
+		fs.BoolVar(&o.Fetch, "fetch", false, "fetch the current pack from the server instead of the cached copy")
+	})
+	if err != nil {
+		return err
+	}
+	var server *protocol.Config
+	if o.Fetch {
+		c, err := env.NewStore(cfg.StateDir).Load()
+		if err != nil {
+			return err
+		}
+		origin, err := protocol.ValidateServer(c.Server, c.AllowInsecureLocalhost)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if server, err = protocol.NewClient(origin).Config(ctx, c.Secret); err != nil {
+			return err
+		}
+	} else if server, err = sensor.LoadCachedConfig(cfg.StateDir); err != nil {
+		server = nil
+	}
+
+	var lines []queryLine
+	add := func(src string, q protocol.ScheduledQuery) {
+		l := queryLine{Source: src, Name: q.Name, Platform: q.Platform, Interval: q.Interval, Query: q.Query, Description: q.Description}
+		l.RunsHere = hostfacts.PlatformMatches(q.Platform)
+		if err := sqlguard.Check(q.Query); err != nil {
+			l.Refused, l.RunsHere = err.Error(), false
+		}
+		lines = append(lines, l)
+	}
+	for _, q := range sensor.IdentityQueries {
+		add("built-in (enrollment)", q)
+	}
+	if server != nil {
+		for _, q := range server.Osquery.Schedule {
+			add("server pack "+server.Osquery.Pack, q)
+		}
+	}
+	if o.JSON {
+		out := map[string]any{"queries": lines, "denied_tables": sqlguard.DeniedTables(), "denied_patterns": sqlguard.DeniedPatterns()}
+		if server != nil {
+			out["policy_version"] = server.PolicyVersion
+		}
+		enc := json.NewEncoder(env.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+	}
+	if server == nil {
+		fmt.Fprintln(env.Stdout, "No server pack cached yet (the service has not fetched one); use --fetch to ask the server. Built-in enrollment queries:")
+	} else {
+		fmt.Fprintf(env.Stdout, "Server pack %s (policy_version %s) and built-in enrollment queries:\n", server.Osquery.Pack, server.PolicyVersion)
+	}
+	for _, l := range lines {
+		status := "runs here"
+		if l.Refused != "" {
+			status = "REFUSED: " + l.Refused
+		} else if !l.RunsHere {
+			status = "not this platform"
+		}
+		every := "once, at enrollment"
+		if l.Interval > 0 {
+			every = fmt.Sprintf("every %ds", l.Interval)
+		}
+		fmt.Fprintf(env.Stdout, "\n[%s] %s (%s, %s, %s)\n  %s\n", l.Source, l.Name, l.Platform, every, status, l.Query)
+		if l.Description != "" {
+			fmt.Fprintf(env.Stdout, "  %s\n", l.Description)
+		}
+	}
+	fmt.Fprintln(env.Stdout, "\nTables this sensor refuses to query, whatever the server sends:")
+	denied := sqlguard.DeniedTables()
+	sort.Strings(denied)
+	for _, d := range denied {
+		fmt.Fprintf(env.Stdout, "  %s\n", d)
+	}
+	fmt.Fprintf(env.Stdout, "  and any table matching: %s\n", strings.Join(sqlguard.DeniedPatterns(), ", "))
+	return nil
+}
+
+func cmdUninstall(args []string, env Env) error {
+	var yes bool
+	cfg, err := loadCommon("uninstall-credentials", args, env, func(fs *flag.FlagSet) { fs.BoolVar(&yes, "yes", false, "do not ask for confirmation") })
+	if err != nil {
+		return err
+	}
+	store := env.NewStore(cfg.StateDir)
+	if !yes {
+		fmt.Fprintf(env.Stdout, "Delete this sensor's credentials at %s? The sensor stops reporting; revoke it in episki too. [y/N] ", store.Location())
+		var answer string
+		_, _ = fmt.Fscanln(env.Stdin, &answer)
+		if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
+			return errors.New("aborted")
+		}
+	}
+	if err := store.Delete(); err != nil {
+		return err
+	}
+	for _, f := range []string{"state.json", "server-config.json"} {
+		_ = os.Remove(cfg.StateDir + string(os.PathSeparator) + f)
+	}
+	fmt.Fprintln(env.Stdout, "Credentials removed. Revoke the sensor in episki (Assets > Sensors) so its record is closed.")
+	return nil
+}

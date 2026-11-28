@@ -1,0 +1,10 @@
+/bin/
+/dist/
+/.state/
+*.test
+*.out
+coverage.*
+token.txt
+*.pkg
+*.msi
+.DS_Store

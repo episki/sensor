@@ -1,0 +1,106 @@
+package sensor
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/episki/sensor/internal/protocol"
+)
+
+// State is what `run` writes after every cycle for `status` to read. It holds
+// no secrets and no query results, only counts and timestamps.
+type State struct {
+	UpdatedAt           time.Time    `json:"updated_at"`
+	Server              string       `json:"server"`
+	SensorID            string       `json:"sensor_id"`
+	SensorVersion       string       `json:"sensor_version"`
+	OsqueryPath         string       `json:"osquery_path,omitempty"`
+	OsqueryVersion      string       `json:"osquery_version,omitempty"`
+	OsqueryError        string       `json:"osquery_error,omitempty"`
+	PolicyVersion       string       `json:"policy_version,omitempty"`
+	LastCheckinAt       time.Time    `json:"last_checkin_at,omitzero"`
+	LastSoftwareSentAt  time.Time    `json:"last_software_sent_at,omitzero"`
+	LastSoftwareCount   int          `json:"last_software_count,omitempty"`
+	LastError           string       `json:"last_error,omitempty"`
+	LastErrorAt         time.Time    `json:"last_error_at,omitzero"`
+	CredentialsRejected bool         `json:"credentials_rejected,omitempty"`
+	NextCheckinAt       time.Time    `json:"next_checkin_at,omitzero"`
+	LastRotatedAt       time.Time    `json:"last_rotated_at,omitzero"`
+	Queries             []QueryState `json:"queries,omitempty"`
+}
+
+// QueryState summarises one scheduled query.
+type QueryState struct {
+	Name    string    `json:"name"`
+	LastRun time.Time `json:"last_run,omitzero"`
+	Rows    int       `json:"rows"`
+	Error   string    `json:"error,omitempty"`
+	Refused string    `json:"refused,omitempty"`
+	Skipped string    `json:"skipped,omitempty"`
+}
+
+const (
+	stateFile  = "state.json"
+	configFile = "server-config.json"
+)
+
+// LoadState reads the last state `run` wrote.
+func LoadState(dir string) (*State, error) {
+	var s State
+	if err := readJSON(filepath.Join(dir, stateFile), &s); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// LoadCachedConfig reads the last server config `run` fetched.
+func LoadCachedConfig(dir string) (*protocol.Config, error) {
+	var c protocol.Config
+	if err := readJSON(filepath.Join(dir, configFile), &c); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func readJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+func writeJSON(dir, name string, v any) error {
+	if dir == "" {
+		return errors.New("no state dir")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+name+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}

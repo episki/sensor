@@ -1,0 +1,210 @@
+package protocol
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/episki/sensor/internal/version"
+)
+
+const apiPrefix = "/api/sensor/v1"
+
+// maxResponseBytes caps what the sensor reads from any response.
+const maxResponseBytes = 4 * 1024 * 1024
+
+var (
+	secretRE = regexp.MustCompile(`^eps_[A-Za-z0-9_-]{43}$`)
+	tokenRE  = regexp.MustCompile(`^epe_[A-Za-z0-9_-]{43}$`)
+)
+
+// IsSensorSecret reports whether s has the shape of a sensor secret.
+func IsSensorSecret(s string) bool { return secretRE.MatchString(s) }
+
+// IsEnrollmentToken reports whether s has the shape of an enrollment token.
+func IsEnrollmentToken(s string) bool { return tokenRE.MatchString(s) }
+
+// ValidateServer checks that server is an origin the sensor may talk to:
+// https://host[:port], or http://localhost[:port] only when allowInsecureLocalhost.
+// It returns the normalised origin (no trailing slash).
+func ValidateServer(server string, allowInsecureLocalhost bool) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(server))
+	if err != nil {
+		return "", fmt.Errorf("invalid server URL: %w", err)
+	}
+	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || u.Opaque != "" {
+		return "", fmt.Errorf("server must be an origin like https://app.example.com (no path, query or credentials)")
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !allowInsecureLocalhost {
+			return "", fmt.Errorf("server must use https (http is allowed only for localhost with --insecure-localhost)")
+		}
+		if !isLoopbackHost(u.Hostname()) {
+			return "", fmt.Errorf("--insecure-localhost allows http only for localhost, 127.0.0.1 or ::1, not %q", u.Hostname())
+		}
+	default:
+		return "", fmt.Errorf("server must use https")
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+func isLoopbackHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// Client talks to one episki server. It is safe for concurrent use; the
+// secret is passed per call so rotation never races a request.
+type Client struct {
+	base string
+	http *http.Client
+}
+
+// NewClient builds a client for an origin already passed through ValidateServer.
+func NewClient(origin string) *Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	tr.Proxy = http.ProxyFromEnvironment
+	return &Client{
+		base: strings.TrimRight(origin, "/"),
+		http: &http.Client{
+			Timeout:   60 * time.Second,
+			Transport: tr,
+			// Never follow redirects: the sensor talks to exactly one origin,
+			// and a redirect is not something it should silently obey.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+}
+
+// WithHTTPClient replaces the HTTP client (tests).
+func (c *Client) WithHTTPClient(h *http.Client) *Client {
+	cp := *c
+	cp.http = h
+	return &cp
+}
+
+// Origin is the server origin this client talks to.
+func (c *Client) Origin() string { return c.base }
+
+// Enroll trades an enrollment token and host facts for a sensor identity.
+func (c *Client) Enroll(ctx context.Context, req EnrollRequest) (*EnrollResponse, error) {
+	if !IsEnrollmentToken(req.Token) {
+		return nil, errors.New("enrollment token has the wrong shape (expected epe_ followed by 43 characters)")
+	}
+	var out EnrollResponse
+	if err := c.do(ctx, http.MethodPost, "/enroll", "", req, &out); err != nil {
+		return nil, err
+	}
+	if !IsSensorSecret(out.Secret) || out.SensorID == "" {
+		return nil, errors.New("server returned an enrollment response without a valid sensor id and secret")
+	}
+	return &out, nil
+}
+
+// Config fetches what this sensor should run.
+func (c *Client) Config(ctx context.Context, secret string) (*Config, error) {
+	var out Config
+	if err := c.do(ctx, http.MethodGet, "/config", secret, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Checkin sends a heartbeat and, when req.Software is set, the full package set.
+// A body over MaxCheckinBytes is not sent: it is reported as the same 413 the
+// server would return, so the caller has one path for both.
+func (c *Client) Checkin(ctx context.Context, secret string, req CheckinRequest) (*CheckinResponse, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > MaxCheckinBytes {
+		return nil, &APIError{Status: http.StatusRequestEntityTooLarge, Message: "Payload too large (client-side)", Code: CodePayloadTooLarge}
+	}
+	var out CheckinResponse
+	if err := c.doRaw(ctx, http.MethodPost, "/checkin", secret, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Rotate mints a new secret. Only the current secret may rotate.
+func (c *Client) Rotate(ctx context.Context, secret string) (*RotateResponse, error) {
+	var out RotateResponse
+	if err := c.do(ctx, http.MethodPost, "/rotate", secret, struct{}{}, &out); err != nil {
+		return nil, err
+	}
+	if !IsSensorSecret(out.Secret) {
+		return nil, errors.New("server returned a rotation response without a valid secret")
+	}
+	return &out, nil
+}
+
+func (c *Client) do(ctx context.Context, method, path, secret string, in, out any) error {
+	var body []byte
+	if in != nil {
+		var err error
+		if body, err = json.Marshal(in); err != nil {
+			return err
+		}
+	}
+	return c.doRaw(ctx, method, path, secret, body, out)
+}
+
+func (c *Client) doRaw(ctx context.Context, method, path, secret string, body []byte, out any) error {
+	var rdr io.Reader
+	if body != nil {
+		rdr = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+apiPrefix+path, rdr)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", version.UserAgent())
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		// url.Error includes the URL only, never headers.
+		return fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("%s %s: reading response: %w", method, path, err)
+	}
+	if len(data) > maxResponseBytes {
+		return fmt.Errorf("%s %s: response larger than %d bytes", method, path, maxResponseBytes)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return parseAPIError(resp.StatusCode, data)
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("%s %s: decoding response: %w", method, path, err)
+	}
+	return nil
+}

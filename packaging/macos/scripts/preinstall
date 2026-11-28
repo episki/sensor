@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stop a running sensor before files are replaced.
+launchctl bootout system/com.episki.sensor 2>/dev/null || true
+exit 0
