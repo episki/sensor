@@ -16,20 +16,31 @@ Today it is `episki-baseline`:
 | programs | `SELECT * FROM programs;` | 6 h | windows | installed programs |
 | deb_packages | `SELECT * FROM deb_packages;` | 6 h | linux | installed packages |
 | rpm_packages | `SELECT * FROM rpm_packages;` | 6 h | linux | installed packages |
-| disk_encryption, disk_encryption_linux | `SELECT * FROM disk_encryption;` | 1 h | darwin; linux | FileVault / LUKS (posture, kept locally as a row count until EAOS-317) |
-| bitlocker_info | `SELECT * FROM bitlocker_info;` | 1 h | windows | BitLocker (posture, local only) |
-| screenlock | `SELECT * FROM screenlock;` | 1 h | darwin | screen lock (posture, local only) |
-| alf | `SELECT * FROM alf;` | 1 h | darwin | application firewall (posture, local only) |
-| windows_security_center | `SELECT * FROM windows_security_center;` | 1 h | windows | firewall / AV / update health (posture, local only) |
-| iptables | `SELECT * FROM iptables;` | 1 h | linux | firewall rules (posture, local only) |
+| disk_encryption, disk_encryption_linux | `SELECT * FROM disk_encryption;` | 1 h | darwin; linux | FileVault / LUKS (posture) |
+| mounts_linux | `SELECT * FROM mounts;` | 1 h | linux | which device holds `/` (posture) |
+| mounts_darwin | `SELECT * FROM mounts;` | 1 h | darwin | which volume is mounted at `/System/Volumes/Data` (posture) |
+| bitlocker_info | `SELECT * FROM bitlocker_info;` | 1 h | windows | BitLocker (posture) |
+| screenlock | `SELECT * FROM screenlock;` | 1 h | darwin | screen lock (posture) |
+| managed_policies | `SELECT * FROM managed_policies;` | 1 h | darwin | MDM-managed screen-lock and update settings (posture) |
+| software_update_prefs | `SELECT * FROM preferences WHERE domain = 'com.apple.SoftwareUpdate';` | 1 h | darwin | automatic update settings (posture) |
+| alf | `SELECT * FROM alf;` | 1 h | darwin | application firewall (posture) |
+| windows_security_center | `SELECT * FROM windows_security_center;` | 1 h | windows | firewall / update health (posture) |
+| windows_security_products | `SELECT * FROM windows_security_products;` | 1 h | windows | antivirus products and state (posture) |
+| iptables | `SELECT * FROM iptables;` | 1 h | linux | firewall rules (posture) |
+| processes, processes_linux | `SELECT name, path FROM processes;` | 1 h | darwin; linux | running AV / EDR (posture; names and paths only, never command lines) |
+| xprotect_meta | `SELECT * FROM xprotect_meta;` | 6 h | darwin | built-in XProtect present (posture) |
+| users, groups, user_groups | `SELECT * FROM users;` etc. | 1 h | all | local administrator accounts (posture) |
 
 Before enrollment there is no server config, so the sensor runs four
 compiled-in identity queries (the first four rows above) to give the server a
 hardware UUID. They pass the same guard.
 
-What leaves the host is only what the check-in carries: the host facts and
-software list described in [protocol.md](protocol.md). Rows of posture queries
-are not stored or sent in v1.
+What leaves the host is what the check-in carries (the host facts and
+software list) and, for posture, one result per check: its status, a sentence
+of details and a few observed facts (a timeout, a count, product names, the
+local administrator usernames), all described in [protocol.md](protocol.md).
+The rows of posture queries never leave the host; `internal/posture` reduces
+them to that result on the device.
 
 ## How queries run
 

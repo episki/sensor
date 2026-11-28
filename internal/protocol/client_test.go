@@ -267,3 +267,48 @@ func TestUploadSendsNoCredentialAndFollowsNoRedirect(t *testing.T) {
 		t.Fatal("upload carried an Authorization header")
 	}
 }
+
+func TestResultsAgainstFakeCore(t *testing.T) {
+	ctx := context.Background()
+	token := fakecore.NewToken()
+	core := fakecore.New(token)
+	defer core.Close()
+	c := protocol.NewClient(core.URL())
+	enr, err := c.Enroll(ctx, protocol.EnrollRequest{Token: token, Host: host()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	details := "FileVault is off."
+	resp, err := c.Results(ctx, enr.Secret, protocol.ResultsRequest{
+		PolicyVersion: "episki-baseline-0123456789abcdef",
+		Results: []protocol.CheckResult{
+			{CheckID: "disk_encryption", Status: "fail", Details: &details, Observed: map[string]any{"filevault": "off"}, ObservedAt: "2026-11-28T12:00:00Z"},
+			{CheckID: "screen_lock", Status: "error"},
+			{CheckID: "future_check", Status: "pass"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Accepted != 2 || len(resp.Ignored) != 1 || resp.Ignored[0] != "future_check" {
+		t.Fatalf("resp = %+v", resp)
+	}
+	reports := core.ResultReports()
+	if len(reports) != 1 || reports[0].Results[0].Status != "fail" || reports[0].Results[0].Observed["filevault"] != "off" {
+		t.Fatalf("reports = %+v", reports)
+	}
+
+	// A bad status is the server's 400, naming the field.
+	if _, err := c.Results(ctx, enr.Secret, protocol.ResultsRequest{Results: []protocol.CheckResult{{CheckID: "firewall", Status: "ok"}}}); err == nil || !strings.Contains(err.Error(), "results.0.status") {
+		t.Fatalf("bad status err = %v", err)
+	}
+	// An empty report never leaves the host.
+	if _, err := c.Results(ctx, enr.Secret, protocol.ResultsRequest{}); err == nil {
+		t.Fatal("empty results sent")
+	}
+	// A core from before EAOS-317.
+	core.SetResultsNotImplemented(true)
+	if _, err := c.Results(ctx, enr.Secret, protocol.ResultsRequest{Results: []protocol.CheckResult{{CheckID: "firewall", Status: "pass"}}}); !protocol.IsResultsNotImplemented(err) {
+		t.Fatalf("501 err = %v", err)
+	}
+}

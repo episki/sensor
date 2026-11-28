@@ -2,11 +2,11 @@
 // tests. It mirrors the server's behaviour that the sensor depends on: token
 // and secret shapes, the 10-minute previous-secret grace, rotate with a
 // sensor-proposed next_secret (and the no-op retry by the previous secret),
-// the 413 body cap with data.code, 404 for a disabled workspace flag, and the
-// 501 results stub, and file collection (EAOS-318): profiles in /config, the
-// prepare / signed upload / complete pair with unchanged detection per device
-// and path, and /collections run reports. Nitro's error JSON shape is
-// reproduced.
+// the 413 body cap with data.code, 404 for a disabled workspace flag,
+// POST /results (or, on request, the 501 a core from before EAOS-317 gave),
+// and file collection (EAOS-318): profiles in /config, the prepare / signed
+// upload / complete pair with unchanged detection per device and path, and
+// /collections run reports. Nitro's error JSON shape is reproduced.
 package fakecore
 
 import (
@@ -68,7 +68,11 @@ type Core struct {
 	// DropRotateResponse makes /rotate commit the new secret and then fail
 	// the connection, to exercise a lost response.
 	DropRotateResponse bool
-	seq                int
+	// Reports are the accepted POST /results bodies.
+	Reports []ResultReport
+	// ResultsNotImplemented makes /results answer 501 (a core from before EAOS-317).
+	ResultsNotImplemented bool
+	seq                   int
 
 	// Profiles is served as config.collection_profiles (SetProfiles).
 	Profiles []map[string]any
@@ -80,8 +84,8 @@ type Core struct {
 	Uploads, UploadsWithAuth int
 	// Prepares and Completes record each body.
 	Prepares, Completes []map[string]any
-	// Reports records each /collections body.
-	Reports []map[string]any
+	// CollectionReports records each /collections body.
+	CollectionReports []map[string]any
 	// UploadStatus, when set, is what every storage upload answers
 	// (SetUploadStatus), to exercise a storage outage.
 	UploadStatus int
@@ -298,7 +302,9 @@ func (c *Core) auth(w http.ResponseWriter, r *http.Request) (*Sensor, string, bo
 	return nil, "", false
 }
 
-// Pack is the baseline pack the fake serves.
+// Pack is the baseline pack the fake serves: core's SENSOR_BASELINE_PACK
+// (server/utils/sensorConfig.ts), names, queries, intervals and platforms.
+// posture's tests hold every posture query to it.
 var Pack = []map[string]any{
 	{"name": "system_info", "query": "SELECT * FROM system_info;", "interval": 3600, "platform": "all", "description": "Hostname, hardware UUID, serial, model."},
 	{"name": "os_version", "query": "SELECT * FROM os_version;", "interval": 3600, "platform": "all", "description": "OS."},
@@ -309,6 +315,23 @@ var Pack = []map[string]any{
 	{"name": "deb_packages", "query": "SELECT * FROM deb_packages;", "interval": 21600, "platform": "linux", "description": "deb."},
 	{"name": "rpm_packages", "query": "SELECT * FROM rpm_packages;", "interval": 21600, "platform": "linux", "description": "rpm."},
 	{"name": "disk_encryption", "query": "SELECT * FROM disk_encryption;", "interval": 3600, "platform": "darwin", "description": "FileVault."},
+	{"name": "disk_encryption_linux", "query": "SELECT * FROM disk_encryption;", "interval": 3600, "platform": "linux", "description": "LUKS."},
+	{"name": "bitlocker_info", "query": "SELECT * FROM bitlocker_info;", "interval": 3600, "platform": "windows", "description": "BitLocker."},
+	{"name": "screenlock", "query": "SELECT * FROM screenlock;", "interval": 3600, "platform": "darwin", "description": "Screen lock."},
+	{"name": "alf", "query": "SELECT * FROM alf;", "interval": 3600, "platform": "darwin", "description": "Application firewall."},
+	{"name": "windows_security_center", "query": "SELECT * FROM windows_security_center;", "interval": 3600, "platform": "windows", "description": "Firewall, antivirus, updates."},
+	{"name": "iptables", "query": "SELECT * FROM iptables;", "interval": 3600, "platform": "linux", "description": "Firewall rules."},
+	{"name": "mounts_linux", "query": "SELECT * FROM mounts;", "interval": 3600, "platform": "linux", "description": "Root filesystem device."},
+	{"name": "mounts_darwin", "query": "SELECT * FROM mounts;", "interval": 3600, "platform": "darwin", "description": "Which volume is mounted at /System/Volumes/Data (disk encryption)."},
+	{"name": "managed_policies", "query": "SELECT * FROM managed_policies;", "interval": 3600, "platform": "darwin", "description": "MDM-managed settings."},
+	{"name": "software_update_prefs", "query": "SELECT * FROM preferences WHERE domain = 'com.apple.SoftwareUpdate';", "interval": 3600, "platform": "darwin", "description": "Automatic update settings."},
+	{"name": "processes", "query": "SELECT name, path FROM processes;", "interval": 3600, "platform": "darwin", "description": "Running process names."},
+	{"name": "processes_linux", "query": "SELECT name, path FROM processes;", "interval": 3600, "platform": "linux", "description": "Running process names."},
+	{"name": "xprotect_meta", "query": "SELECT * FROM xprotect_meta;", "interval": 21600, "platform": "darwin", "description": "XProtect definitions."},
+	{"name": "windows_security_products", "query": "SELECT * FROM windows_security_products;", "interval": 3600, "platform": "windows", "description": "Antivirus products."},
+	{"name": "users", "query": "SELECT * FROM users;", "interval": 3600, "platform": "all", "description": "Local accounts."},
+	{"name": "groups", "query": "SELECT * FROM groups;", "interval": 3600, "platform": "all", "description": "Local groups."},
+	{"name": "user_groups", "query": "SELECT * FROM user_groups;", "interval": 3600, "platform": "all", "description": "Group membership."},
 }
 
 // ExtraQueries are appended to the served schedule (tests add hostile ones).
@@ -440,13 +463,100 @@ func (c *Core) SecretIs(id, plaintext string) bool {
 	return s != nil && s.SecretHash == digest(plaintext)
 }
 
+// ResultReport is one accepted POST /results.
+type ResultReport struct {
+	SensorID      string
+	PolicyVersion string
+	Results       []ResultItem
+}
+
+// ResultItem is one result as the fake parsed it.
+type ResultItem struct {
+	CheckID    string         `json:"check_id"`
+	Status     string         `json:"status"`
+	Details    *string        `json:"details"`
+	Observed   map[string]any `json:"observed"`
+	ObservedAt *string        `json:"observed_at"`
+}
+
+var checkIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.:-]{0,127}$`)
+
+// knownChecks are the check ids core accepts from a sensor; anything else is
+// skipped and named in `ignored`, as core does.
+var knownChecks = map[string]bool{
+	"disk_encryption": true, "screen_lock": true, "antivirus": true, "password_manager": true,
+	"os_updates": true, "firewall": true, "local_admins": true,
+}
+
+// results mirrors POST /results (EAOS-317): resultsBodySchema's bounds, and
+// unknown check ids skipped rather than refused. With ResultsNotImplemented
+// set it answers like a core from before EAOS-317 (501).
 func (c *Core) results(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, _, okAuth := c.auth(w, r); !okAuth {
+	s, _, okAuth := c.auth(w, r)
+	if !okAuth {
 		return
 	}
-	fail(w, 501, "Posture results are not accepted yet", map[string]any{"code": "sensor_results_not_implemented"})
+	if c.ResultsNotImplemented {
+		fail(w, 501, "Posture results are not accepted yet", map[string]any{"code": "sensor_results_not_implemented"})
+		return
+	}
+	var body struct {
+		Results       []ResultItem `json:"results"`
+		PolicyVersion string       `json:"policy_version"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		fail(w, 400, "Invalid request", nil)
+		return
+	}
+	if len(body.Results) == 0 || len(body.Results) > 500 {
+		fail(w, 400, "Invalid results", map[string]any{"field": "results"})
+		return
+	}
+	accepted := []ResultItem{}
+	ignored := []string{}
+	for i, item := range body.Results {
+		if !checkIDRE.MatchString(item.CheckID) {
+			fail(w, 400, "Invalid check id", map[string]any{"field": "results." + strconv.Itoa(i) + ".check_id"})
+			return
+		}
+		switch item.Status {
+		case "pass", "fail", "na", "error":
+		default:
+			fail(w, 400, "Invalid enum value", map[string]any{"field": "results." + strconv.Itoa(i) + ".status"})
+			return
+		}
+		if item.Details != nil && len(*item.Details) > 4000 {
+			fail(w, 400, "Too big", map[string]any{"field": "results." + strconv.Itoa(i) + ".details"})
+			return
+		}
+		if len(item.Observed) > 32 {
+			fail(w, 400, "At most 32 observed facts", map[string]any{"field": "results." + strconv.Itoa(i) + ".observed"})
+			return
+		}
+		if !knownChecks[item.CheckID] {
+			ignored = append(ignored, item.CheckID)
+			continue
+		}
+		accepted = append(accepted, item)
+	}
+	c.Reports = append(c.Reports, ResultReport{SensorID: s.ID, PolicyVersion: body.PolicyVersion, Results: accepted})
+	ok(w, map[string]any{"ok": true, "asset_id": "asset", "accepted": len(accepted), "skipped": 0, "ignored": ignored})
+}
+
+// ResultReports returns a copy of the accepted result reports.
+func (c *Core) ResultReports() []ResultReport {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]ResultReport(nil), c.Reports...)
+}
+
+// SetResultsNotImplemented makes /results answer 501, like a core from before EAOS-317.
+func (c *Core) SetResultsNotImplemented(v bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ResultsNotImplemented = v
 }
 
 func profiles(p []map[string]any) []map[string]any {
@@ -471,7 +581,7 @@ func (c *Core) CollectionSnapshot() (reports, prepares, completes []map[string]a
 	for k, v := range c.Held {
 		held[k] = v
 	}
-	return append([]map[string]any(nil), c.Reports...), append([]map[string]any(nil), c.Prepares...),
+	return append([]map[string]any(nil), c.CollectionReports...), append([]map[string]any(nil), c.Prepares...),
 		append([]map[string]any(nil), c.Completes...), c.Uploads, c.UploadsWithAuth, held
 }
 
@@ -649,7 +759,7 @@ func (c *Core) collections(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Invalid request", map[string]any{"field": "host_policy"})
 		return
 	}
-	c.Reports = append(c.Reports, body)
+	c.CollectionReports = append(c.CollectionReports, body)
 	c.seq++
 	ok(w, map[string]any{"ok": true, "run_id": "cccccccc-0000-4000-8000-" + leftPad(strconv.Itoa(c.seq), 12)})
 }
