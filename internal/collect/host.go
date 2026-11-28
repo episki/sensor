@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -72,7 +73,7 @@ func (l HostPolicyLoader) Load() (*HostPolicy, string) {
 	if !fi.Mode().IsRegular() || !os.SameFile(fi, lst) {
 		return invalid("changed while it was being opened")
 	}
-	if why := untrustedFile(fi, l.AllowOwner); why != "" {
+	if why := untrustedFile(f, fi, l.AllowOwner); why != "" {
 		return invalid(why)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxHostPolicyBytes+1))
@@ -92,6 +93,33 @@ func (l HostPolicyLoader) Load() (*HostPolicy, string) {
 	// Patterns are held to the OS's rules by Decide / PlanRun; Status(h, os)
 	// gives the final word.
 	return h, HostPolicyApplied
+}
+
+// untrustedMissing: why a missing policy cannot be taken as "no policy" (""
+// when it can). Its nearest existing directory, and every directory above,
+// must be ones only a trusted owner could change (untrustedDir); otherwise
+// someone else could have deleted the policy.
+func untrustedMissing(path string, allowOwner func(uint32) bool) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err.Error()
+	}
+	dir := filepath.Dir(abs)
+	for {
+		_, err := os.Lstat(dir)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err.Error()
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "no directory above it exists"
+		}
+		dir = parent
+	}
+	return untrustedDir(dir, allowOwner)
 }
 
 // Status reports how a loaded policy applies on os: an OS-invalid pattern

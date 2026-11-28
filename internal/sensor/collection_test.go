@@ -23,6 +23,13 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
+// writePolicy writes a host policy with the protection an install gives it.
+func writePolicy(t *testing.T, path, content string) {
+	t.Helper()
+	writeFile(t, path, content)
+	securePolicy(t, path)
+}
+
 type collectionHarness struct {
 	*harness
 	root   string
@@ -52,7 +59,7 @@ func newCollectionHarness(t *testing.T) *collectionHarness {
 		"allow": []string{"/etc/*.conf"}, "deny": []string{"/etc/secret*.conf"},
 		"interval_seconds": 86400,
 	}})
-	policy := filepath.Join(t.TempDir(), "sensor-policy.yaml")
+	policy := filepath.Join(policyDir(t), "sensor-policy.yaml")
 	h.deps.CollectFS = collect.NewOSFS(root)
 	h.deps.CollectOS = collect.Linux
 	h.deps.HostPolicy = collect.HostPolicyLoader{Path: policy, AllowOwner: func(uint32) bool { return true }}
@@ -79,7 +86,7 @@ func collectedOf(report map[string]any) []map[string]any {
 // The done-when scenario, end to end against the fake core.
 func TestCollectionDoneWhen(t *testing.T) {
 	h := newCollectionHarness(t)
-	writeFile(t, h.policy, "version: 1\ncollection:\n  allow:\n    - /etc/ntp.conf\n")
+	writePolicy(t, h.policy, "version: 1\ncollection:\n  allow:\n    - /etc/ntp.conf\n")
 	ctx := context.Background()
 	s := New(h.deps)
 	s.Cycle(ctx)
@@ -173,7 +180,7 @@ func TestCollectionDoneWhen(t *testing.T) {
 // collects nothing; a profile for another OS is ignored.
 func TestCollectionHostPolicyFailsClosed(t *testing.T) {
 	h := newCollectionHarness(t)
-	writeFile(t, h.policy, "version: 1\ncollection:\n  widen: true\n")
+	writePolicy(t, h.policy, "version: 1\ncollection:\n  widen: true\n")
 	s := New(h.deps)
 	s.Cycle(context.Background())
 	reports, _, _, uploads, _, _ := h.core.CollectionSnapshot()
@@ -184,7 +191,7 @@ func TestCollectionHostPolicyFailsClosed(t *testing.T) {
 		t.Fatalf("skipped %+v", sk)
 	}
 
-	writeFile(t, h.policy, "version: 1\ncollection:\n  enabled: false\n")
+	writePolicy(t, h.policy, "version: 1\ncollection:\n  enabled: false\n")
 	h.now = h.now.Add(25 * time.Hour)
 	s.Cycle(context.Background())
 	reports, _, _, uploads, _, _ = h.core.CollectionSnapshot()

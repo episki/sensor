@@ -202,7 +202,7 @@ func TestParseHostPolicyRefuses(t *testing.T) {
 }
 
 func TestHostPolicyLoader(t *testing.T) {
-	dir := t.TempDir()
+	dir := policyDir(t)
 	path := filepath.Join(dir, "sensor-policy.yaml")
 	me := func(uint32) bool { return true }
 
@@ -210,6 +210,7 @@ func TestHostPolicyLoader(t *testing.T) {
 		t.Fatalf("absent: %+v %s", h, st)
 	}
 	write(t, path, "version: 1\ncollection:\n  allow:\n    - /etc/ntp.conf\n")
+	securePolicy(t, path)
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}

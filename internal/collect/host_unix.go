@@ -3,7 +3,6 @@
 package collect
 
 import (
-	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -36,30 +35,9 @@ func untrustedPath(path string, allowOwner func(uint32) bool) string {
 	return ""
 }
 
-// untrustedMissing: why a missing policy cannot be taken as "no policy" (""
-// when it can). Its nearest existing directory, and every directory above,
-// must be ones only a trusted owner could change; otherwise someone else
-// could have deleted the policy.
-func untrustedMissing(path string, allowOwner func(uint32) bool) string {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return err.Error()
-	}
-	dir := filepath.Dir(abs)
-	for {
-		_, err := os.Lstat(dir)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return err.Error()
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "no directory above it exists"
-		}
-		dir = parent
-	}
+// untrustedDir: why dir, and the path to it, is not one only a trusted
+// owner could change ("" when it is): pathtrust.Dir.
+func untrustedDir(dir string, allowOwner func(uint32) bool) string {
 	if _, err := pathtrust.Dir(dir, trustFunc(allowOwner)); err != nil {
 		return err.Error()
 	}
@@ -70,7 +48,7 @@ func untrustedMissing(path string, allowOwner func(uint32) bool) string {
 // can). It must be owned by root (or an owner AllowOwner accepts) and
 // writable by its owner only, or anyone who can edit it could lift the
 // host's own denies.
-func untrustedFile(fi fs.FileInfo, allowOwner func(uint32) bool) string {
+func untrustedFile(_ *os.File, fi fs.FileInfo, allowOwner func(uint32) bool) string {
 	if fi.Mode().Perm()&0o022 != 0 {
 		return "group- or world-writable"
 	}

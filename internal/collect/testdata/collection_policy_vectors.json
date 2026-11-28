@@ -610,6 +610,22 @@
       "host": null,
       "path": "app\\settings.ini",
       "expect": { "allowed": false, "reason": "invalid_path", "layer": "path", "pattern": null }
+    },
+    {
+      "name": "a profile list over the pattern cap is invalid",
+      "os": "linux",
+      "profile": { "allow": ["/etc/f0.conf", "/etc/f1.conf", "/etc/f2.conf", "/etc/f3.conf", "/etc/f4.conf", "/etc/f5.conf", "/etc/f6.conf", "/etc/f7.conf", "/etc/f8.conf", "/etc/f9.conf", "/etc/f10.conf", "/etc/f11.conf", "/etc/f12.conf", "/etc/f13.conf", "/etc/f14.conf", "/etc/f15.conf", "/etc/f16.conf", "/etc/f17.conf", "/etc/f18.conf", "/etc/f19.conf", "/etc/f20.conf", "/etc/f21.conf", "/etc/f22.conf", "/etc/f23.conf", "/etc/f24.conf", "/etc/f25.conf", "/etc/f26.conf", "/etc/f27.conf", "/etc/f28.conf", "/etc/f29.conf", "/etc/f30.conf", "/etc/f31.conf", "/etc/f32.conf", "/etc/f33.conf", "/etc/f34.conf", "/etc/f35.conf", "/etc/f36.conf", "/etc/f37.conf", "/etc/f38.conf", "/etc/f39.conf", "/etc/f40.conf", "/etc/f41.conf", "/etc/f42.conf", "/etc/f43.conf", "/etc/f44.conf", "/etc/f45.conf", "/etc/f46.conf", "/etc/f47.conf", "/etc/f48.conf", "/etc/f49.conf", "/etc/f50.conf", "/etc/f51.conf", "/etc/f52.conf", "/etc/f53.conf", "/etc/f54.conf", "/etc/f55.conf", "/etc/f56.conf", "/etc/f57.conf", "/etc/f58.conf", "/etc/f59.conf", "/etc/f60.conf", "/etc/f61.conf", "/etc/f62.conf", "/etc/f63.conf", "/etc/f64.conf", "/etc/f65.conf", "/etc/f66.conf", "/etc/f67.conf", "/etc/f68.conf", "/etc/f69.conf", "/etc/f70.conf", "/etc/f71.conf", "/etc/f72.conf", "/etc/f73.conf", "/etc/f74.conf", "/etc/f75.conf", "/etc/f76.conf", "/etc/f77.conf", "/etc/f78.conf", "/etc/f79.conf", "/etc/f80.conf", "/etc/f81.conf", "/etc/f82.conf", "/etc/f83.conf", "/etc/f84.conf", "/etc/f85.conf", "/etc/f86.conf", "/etc/f87.conf", "/etc/f88.conf", "/etc/f89.conf", "/etc/f90.conf", "/etc/f91.conf", "/etc/f92.conf", "/etc/f93.conf", "/etc/f94.conf", "/etc/f95.conf", "/etc/f96.conf", "/etc/f97.conf", "/etc/f98.conf", "/etc/f99.conf", "/etc/f100.conf"], "deny": [] },
+      "host": null,
+      "path": "/etc/f1.conf",
+      "expect": { "allowed": false, "reason": "invalid_profile", "layer": "profile", "pattern": null }
+    },
+    {
+      "name": "a host list over the pattern cap makes the host policy invalid",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": [] },
+      "host": { "deny": ["/etc/d0.conf", "/etc/d1.conf", "/etc/d2.conf", "/etc/d3.conf", "/etc/d4.conf", "/etc/d5.conf", "/etc/d6.conf", "/etc/d7.conf", "/etc/d8.conf", "/etc/d9.conf", "/etc/d10.conf", "/etc/d11.conf", "/etc/d12.conf", "/etc/d13.conf", "/etc/d14.conf", "/etc/d15.conf", "/etc/d16.conf", "/etc/d17.conf", "/etc/d18.conf", "/etc/d19.conf", "/etc/d20.conf", "/etc/d21.conf", "/etc/d22.conf", "/etc/d23.conf", "/etc/d24.conf", "/etc/d25.conf", "/etc/d26.conf", "/etc/d27.conf", "/etc/d28.conf", "/etc/d29.conf", "/etc/d30.conf", "/etc/d31.conf", "/etc/d32.conf", "/etc/d33.conf", "/etc/d34.conf", "/etc/d35.conf", "/etc/d36.conf", "/etc/d37.conf", "/etc/d38.conf", "/etc/d39.conf", "/etc/d40.conf", "/etc/d41.conf", "/etc/d42.conf", "/etc/d43.conf", "/etc/d44.conf", "/etc/d45.conf", "/etc/d46.conf", "/etc/d47.conf", "/etc/d48.conf", "/etc/d49.conf", "/etc/d50.conf", "/etc/d51.conf", "/etc/d52.conf", "/etc/d53.conf", "/etc/d54.conf", "/etc/d55.conf", "/etc/d56.conf", "/etc/d57.conf", "/etc/d58.conf", "/etc/d59.conf", "/etc/d60.conf", "/etc/d61.conf", "/etc/d62.conf", "/etc/d63.conf", "/etc/d64.conf", "/etc/d65.conf", "/etc/d66.conf", "/etc/d67.conf", "/etc/d68.conf", "/etc/d69.conf", "/etc/d70.conf", "/etc/d71.conf", "/etc/d72.conf", "/etc/d73.conf", "/etc/d74.conf", "/etc/d75.conf", "/etc/d76.conf", "/etc/d77.conf", "/etc/d78.conf", "/etc/d79.conf", "/etc/d80.conf", "/etc/d81.conf", "/etc/d82.conf", "/etc/d83.conf", "/etc/d84.conf", "/etc/d85.conf", "/etc/d86.conf", "/etc/d87.conf", "/etc/d88.conf", "/etc/d89.conf", "/etc/d90.conf", "/etc/d91.conf", "/etc/d92.conf", "/etc/d93.conf", "/etc/d94.conf", "/etc/d95.conf", "/etc/d96.conf", "/etc/d97.conf", "/etc/d98.conf", "/etc/d99.conf", "/etc/d100.conf"] },
+      "path": "/etc/ntp.conf",
+      "expect": { "allowed": false, "reason": "host_policy_invalid", "layer": "host", "pattern": null }
     }
   ],
   "expansions": [

@@ -123,8 +123,15 @@ or world-writable, or sits below a directory someone other than root could
 change, the sensor collects **nothing** and reports `host_policy_invalid`
 until it is fixed. A *missing* policy counts as "no policy" only when no one
 but root could have removed it: its nearest existing directory and every one
-above must pass the same check. On Windows the sensor does not yet check the
-file's or its directories' owner and ACL. The file is re-read on
+above must pass the same check. On Windows the same rules are read from
+owners and ACLs: the file and every directory from its own up to the drive
+root must not be reparse points (junctions, symlinks) and must be owned by
+SYSTEM, Administrators or TrustedInstaller; nobody else may write, delete or
+change the permissions of the file, or delete, rename or re-ACL an entry of
+any of those directories. Creating new entries is allowed, as `%ProgramData%`
+allows it by default; a policy someone else created fails the owner check. A
+missing policy counts as "no policy" only when its nearest existing directory
+passes. The file is re-read on
 every run, so an edit takes effect on the next one. `episki-sensor status`
 shows each profile's last run and the host policy state (`none`, `applied`,
 `invalid`, `disabled`).
