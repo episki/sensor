@@ -31,3 +31,11 @@ EPISKI_SENSOR_STATE_DIR=$PWD/.state EPISKI_SENSOR_LOG_FORMAT=text go run ./cmd/e
 
 Commits follow Conventional Commits (`feat:`, `fix:`, `chore:`), lowercase.
 Report vulnerabilities privately (see SECURITY.md), not in issues.
+
+## CI and pull requests
+
+Every PR runs the test matrix, the cross-builds, `govulncheck`, a gitleaks
+secret scan, dependency review and CodeQL, and waits for an AI code review.
+Maintainers' PRs are then fixed up and merged by automation; PRs from forks
+are reviewed and merged by a maintainer. What each workflow does, and the
+repository settings it relies on, are in [`.github/CLAUDE.md`](.github/CLAUDE.md).

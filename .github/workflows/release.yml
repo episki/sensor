@@ -24,6 +24,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # A release builds from a clean module cache: a cache another
+          # workflow saved must never reach a signed binary.
+          cache: false
       - name: test
         run: go test -race -count=1 ./...
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -90,6 +93,9 @@ jobs:
           security unlock-keychain -p "$PW" "$KC"
           echo "$APPLE_INSTALLER_P12" | base64 --decode > "$RUNNER_TEMP/installer.p12"
           security import "$RUNNER_TEMP/installer.p12" -k "$KC" -P "$APPLE_INSTALLER_P12_PASSWORD" -T /usr/bin/productsign
+          # Split on purpose: one argument per keychain already in the search
+          # list (runner keychain paths contain no spaces).
+          # shellcheck disable=SC2046
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           rm -f "$RUNNER_TEMP/installer.p12"
 

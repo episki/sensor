@@ -1,0 +1,69 @@
+name: CodeQL
+
+# CodeQL for Go and for the workflow files themselves (actions), on the
+# security-extended suite. Self-contained so the repo carries its own
+# configuration; it can be replaced by GitHub's code-scanning *default setup*
+# (Settings -> Code security -> CodeQL analysis -> Default), which is how
+# episki core runs it. Use one or the other: default setup refuses to turn on
+# while this workflow uploads results, and this upload fails once it is on.
+#
+# The jobs are named `codeql (...)`, which is what the `main` ruleset requires.
+# A failed job (init, extraction or the SARIF upload broke) reaches the
+# autopilot through scripts/pr-ci-failures.sh like any CI failure; findings
+# reach it with locations through scripts/pr-code-scanning-alerts.sh, which
+# reads code scanning's own result check. pr-autopilot.yml runs on this
+# workflow's PR runs, failed or successful (a successful upload can still
+# carry findings).
+#
+# PUBLIC REPO: `pull_request`, not `pull_request_target`. A fork's PR is
+# analysed with a read-only token; GitHub accepts its SARIF for the PR ref.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: '41 5 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: codeql (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # upload the SARIF
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: autobuild
+          - language: actions
+            build-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.language == 'go'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+      - uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: /language:${{ matrix.language }}

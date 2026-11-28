@@ -1,0 +1,288 @@
+# Hands a maintainer's PR to the machines by default, so it goes from "ready
+# for review" to merged without anyone nudging it:
+#
+#   1. adds the `autopilot` label, so pr-autopilot.yml fixes CI failures,
+#      code-scanning alerts and AI review threads on its own;
+#   2. arms auto-merge (squash), so the PR merges itself once main's rules are
+#      met: every required check green — including `copilot-review` and
+#      `guardrails-review`, which wait for the AI reviews — and every review
+#      thread resolved.
+#
+# Nothing here bypasses a gate; it only removes the wait for a human to click
+# merge. A thread the autopilot answers DISCUSS stays open and holds the merge
+# for a person. Merging does not release anything: releases are cut by
+# pushing a `v*` tag (release.yml).
+# Ported from episki core's pr-handoff.yml; see .github/CLAUDE.md.
+#
+# KEEPING A PR FOR YOURSELF
+#   - Open it as a draft. Nothing happens until it is marked ready.
+#   - Or remove the `autopilot` label: that turns auto-merge off again.
+#     Adding the label back turns it on.
+#
+# HOW: every run RECONCILES auto-merge against the PR's live state, rather
+# than acting on the event that started it. Label and draft are read fresh, so
+# a run that was queued behind another, or replaced while pending, cannot
+# leave auto-merge in a state the PR no longer asks for.
+#
+#   label present, not a draft, authorised  -> arm (if not armed)
+#   label absent                            -> disarm (if armed); never skipped
+#   otherwise                               -> leave as is
+#
+# WHO MAY ARM: the PR's author AND the actor of this event (who opened it,
+# marked it ready, or touched a label) must each hold write, maintain or admin
+# on the repo, checked live through the collaborators permission API.
+# `author_association` alone is not enough: COLLABORATOR includes read and
+# triage users, and triage users can add labels. Disarming needs no
+# authorisation: it only ever hands a merge back to a human.
+#
+# PUBLIC REPO: FORKS ARE NEVER HANDED OFF. Anyone can open a PR here from a
+# fork. The job runs only for a PR whose head is in this repository (the
+# job's `if`, from the event; a fork cannot be relabelled into this repo), and
+# the sweep skips every cross-repository PR. A fork PR is merged by a
+# maintainer, by hand, after reading it. Dependabot has its own policy
+# (dependabot-auto-merge.yml).
+#
+# WHY pull_request_target: labelling and arming auto-merge need a write token,
+# which a `pull_request` run does not get. It never checks out or runs PR
+# code; event data reaches the script only through env.
+#
+# WHY THE PAT TO ARM: auto-merge merges as whoever armed it, and a merge made
+# by GITHUB_TOKEN raises no push event, so ci.yml, security.yml and codeql.yml
+# would never run on the merge commit. So it is armed with AUTOPILOT_GH_TOKEN.
+# Without the PAT it is not armed at all, and says so: merge by hand.
+#
+# The label is added with GITHUB_TOKEN, which starts no workflow, so adding it
+# here does not also fire this workflow's `labeled` path or the autopilot's.
+#
+# THE SWEEP (`sweep` job, every 15 minutes): re-arms what GitHub disarmed.
+# GitHub turns auto-merge off by itself whenever a PR is momentarily not
+# mergeable (main moved under it), and no event fires for that. The sweep arms
+# an open, non-draft, mergeable same-repo PR that carries the label and has no
+# auto-merge, when:
+#   - its author has write access, and whoever added the label last does too
+#     (or it was this workflow, which labels only for writers) — the sweep has
+#     no event actor, so the labeller stands in for one; and
+#   - auto-merge was never turned off, or GitHub last turned it off because
+#     the PR was not mergeable. Turned off by a person (`manually_disabled`),
+#     converted to draft, or anything else: left alone, so turning auto-merge
+#     off on the PR page still keeps it for a human.
+# It re-reads the label after arming and disarms if the label went in the
+# meantime.
+
+name: pr handoff
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] -- needs a write token to label and arm auto-merge; never checks out PR code, same-repo PRs only (see header)
+    branches:
+      - main
+    # `edited` is a stacked PR retargeted onto main when its parent merged:
+    # it was opened against another branch, so `opened` never handed it off.
+    # Only a base change counts (the job's `if`), never a description edit.
+    types: [opened, ready_for_review, labeled, unlabeled, edited]
+  # The sweep. Runs from main's copy of this file and reads PRs through the
+  # API only; it never checks out code.
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    runs-on: ubuntu-latest
+    if: >
+      github.event_name == 'pull_request_target' &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'edited' || github.event.changes.base != null)
+    # Job-level, so only runs that will act hold the slot. Not cancelled: a
+    # pending run is replaced by the next one, which reconciles from live
+    # state anyway.
+    concurrency:
+      group: pr-handoff-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      pull-requests: write # read the PR, arm and disarm auto-merge
+      issues: write # labels are set through the issues API
+    env:
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      ACTION: ${{ github.event.action }}
+      AUTHOR: ${{ github.event.pull_request.user.login }}
+      ACTOR: ${{ github.actor }}
+      BOT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      AUTOPILOT_TOKEN: ${{ secrets.AUTOPILOT_GH_TOKEN }}
+    steps:
+      - name: Reconcile auto-merge with the PR's label and draft state
+        run: |
+          set -uo pipefail
+          export GH_TOKEN="$BOT_TOKEN"
+
+          # write, maintain or admin; anything else (or a failed lookup) is no.
+          can_write() {
+            local role
+            role="$(gh api "repos/$GH_REPO/collaborators/$1/permission" --jq .role_name 2>/dev/null)" || return 1
+            case "$role" in admin | maintain | write) return 0 ;; *) return 1 ;; esac
+          }
+          live() {
+            gh pr view "$PR" --json state,isDraft,isCrossRepository,labels,autoMergeRequest \
+              --jq '"\(.state) \(.isDraft) \(.isCrossRepository) \([.labels[].name] | index("autopilot") != null) \(.autoMergeRequest != null)"'
+          }
+
+          authorised=false
+          if can_write "$AUTHOR" && can_write "$ACTOR"; then
+            authorised=true
+          fi
+
+          if ! read -r state draft cross labelled armed <<< "$(live)" || [ -z "${state:-}" ]; then
+            echo "::error::Could not read PR #$PR; nothing changed. Re-run this job."
+            exit 1
+          fi
+          if [ "$state" != OPEN ]; then
+            echo "PR #$PR is $state; nothing to do."; exit 0
+          fi
+          # Belt and braces for the job's `if`: a fork PR is never armed. It
+          # can still be disarmed below, which only hands it to a person.
+          if [ "$cross" != false ]; then
+            authorised=false
+          fi
+
+          # Hand off on the events that mean "this is ready for main": opened,
+          # marked ready, or retargeted onto main (`edited` reaches here only
+          # for a base change; see the job's `if`).
+          if { [ "$ACTION" = opened ] || [ "$ACTION" = ready_for_review ] || [ "$ACTION" = edited ]; } &&
+             [ "$draft" = false ] && [ "$labelled" = false ] && [ "$authorised" = true ]; then
+            gh pr edit "$PR" --add-label autopilot || { echo "::error::Could not add the autopilot label."; exit 1; }
+            labelled=true
+          fi
+
+          if [ "$labelled" = false ]; then
+            if [ "$armed" = true ]; then
+              if ! GH_TOKEN="${AUTOPILOT_TOKEN:-$BOT_TOKEN}" gh pr merge --disable-auto "$PR"; then
+                echo "::error title=Auto-merge still armed::The 'autopilot' label is gone but auto-merge could not be turned off. Disable it from the PR page now, or it may merge unattended."
+                exit 1
+              fi
+              echo "::notice::Taken back: auto-merge is off, and a human merges this PR."
+            fi
+            exit 0
+          fi
+
+          if [ "$draft" = true ]; then
+            echo "Draft: auto-merge is armed when it is marked ready."; exit 0
+          fi
+          if [ "$armed" = true ]; then
+            echo "Auto-merge is already armed."; exit 0
+          fi
+          if [ "$authorised" != true ]; then
+            echo "::notice::Not arming auto-merge: $AUTHOR (author) and $ACTOR (this event) both need write access, and the PR must come from this repository. A maintainer can re-add the 'autopilot' label."
+            exit 0
+          fi
+          if [ -z "$AUTOPILOT_TOKEN" ]; then
+            echo "::warning title=Auto-merge not armed::AUTOPILOT_GH_TOKEN is unset or unreadable. A merge made with GITHUB_TOKEN would not run main's checks. Merge this PR by hand, and repair the PAT."
+            exit 0
+          fi
+          if ! GH_TOKEN="$AUTOPILOT_TOKEN" gh pr merge --auto --squash "$PR"; then
+            echo "::error::Could not arm auto-merge; merge this PR by hand, or re-run this job."
+            exit 1
+          fi
+          echo "::notice::Auto-merge armed: the PR merges itself once its checks pass and its review threads are resolved. Remove the 'autopilot' label to stop it."
+
+  sweep:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: pr-handoff-sweep
+      cancel-in-progress: false
+    permissions:
+      contents: read # nothing else; no checkout
+      pull-requests: read # list labelled PRs (arming uses the PAT)
+      issues: read # the label's event log
+    env:
+      GH_REPO: ${{ github.repository }}
+      BOT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      AUTOPILOT_TOKEN: ${{ secrets.AUTOPILOT_GH_TOKEN }}
+    steps:
+      - name: Re-arm auto-merge GitHub turned off on labelled PRs
+        run: |
+          set -uo pipefail
+          export GH_TOKEN="$BOT_TOKEN"
+          if [ -z "$AUTOPILOT_TOKEN" ]; then
+            echo "::warning title=Sweep skipped::AUTOPILOT_GH_TOKEN is unset or unreadable; nothing can be armed."
+            exit 0
+          fi
+
+          can_write() {
+            local role
+            role="$(gh api "repos/$GH_REPO/collaborators/$1/permission" --jq .role_name 2>/dev/null)" || return 1
+            case "$role" in admin | maintain | write) return 0 ;; *) return 1 ;; esac
+          }
+
+          # Open, labelled, not draft, same-repo, not armed: "number author mergeable".
+          if ! candidates="$(gh pr list --base main --state open --label autopilot --limit 200 \
+            --json number,author,isDraft,isCrossRepository,mergeable,autoMergeRequest \
+            --jq '.[] | select((.isDraft or .isCrossRepository) | not) | select(.autoMergeRequest == null)
+                  | "\(.number) \(.author.login) \(.mergeable)"')"; then
+            echo "::error::Could not list PRs; nothing changed."
+            exit 1
+          fi
+
+          failed=0
+          while read -r pr author mergeable; do
+            [ -n "${pr:-}" ] || continue
+            case "$author" in *dependabot*) continue ;; esac
+            if [ "$mergeable" != MERGEABLE ]; then
+              echo "PR #$pr: $mergeable; the next sweep looks again."
+              continue
+            fi
+            if ! can_write "$author"; then
+              echo "PR #$pr: author $author lacks write access; skipping."
+              continue
+            fi
+            labeller="$(gh api "repos/$GH_REPO/issues/$pr/events" --paginate \
+              --jq '.[] | select(.event == "labeled" and .label.name == "autopilot") | .actor.login' 2>/dev/null | tail -n 1)" || labeller=''
+            if [ "$labeller" != 'github-actions[bot]' ] && { [ -z "$labeller" ] || ! can_write "$labeller"; }; then
+              echo "PR #$pr: the label was added by ${labeller:-someone who could not be identified}, without write access; skipping."
+              continue
+            fi
+            # shellcheck disable=SC2016 # $owner/$name/$num are GraphQL variables, not shell ones.
+            if ! reason="$(gh api graphql -F owner="${GH_REPO%/*}" -F name="${GH_REPO#*/}" -F num="$pr" -f query='
+                query($owner: String!, $name: String!, $num: Int!) {
+                  repository(owner: $owner, name: $name) { pullRequest(number: $num) {
+                    timelineItems(last: 1, itemTypes: [AUTO_MERGE_DISABLED_EVENT]) {
+                      nodes { ... on AutoMergeDisabledEvent { reasonCode } } } } } }' \
+                --jq '.data.repository.pullRequest.timelineItems.nodes[0].reasonCode // "none"')"; then
+              echo "::warning::PR #$pr: could not read its auto-merge history; skipping."
+              continue
+            fi
+            case "$reason" in
+              none | not_mergeable) ;;
+              *) echo "PR #$pr: auto-merge was last turned off ($reason); leaving it for a human."; continue ;;
+            esac
+            # The list above can be minutes old, and on a green PR `--auto`
+            # merges at once, which no later undo can take back. Re-read the
+            # live state right before arming and skip on anything but an open,
+            # ready, same-repo, still-labelled, still-unarmed PR (fails closed).
+            if ! read -r state draft cross labelled armed <<< "$(gh pr view "$pr" --json state,isDraft,isCrossRepository,labels,autoMergeRequest \
+                --jq '"\(.state) \(.isDraft) \(.isCrossRepository) \([.labels[].name] | index("autopilot") != null) \(.autoMergeRequest != null)"')" ||
+               [ "${state:-}" != OPEN ] || [ "$draft" != false ] || [ "$cross" != false ] || [ "$labelled" != true ] || [ "$armed" != false ]; then
+              echo "PR #$pr: no longer open, ready, same-repo, labelled and unarmed; skipping."
+              continue
+            fi
+            if ! GH_TOKEN="$AUTOPILOT_TOKEN" gh pr merge --auto --squash "$pr"; then
+              echo "::error::PR #$pr: could not arm auto-merge."
+              failed=1
+              continue
+            fi
+            # The label may still have gone in the instant since that read; the
+            # unlabeled run then saw nothing armed. Re-read it and undo.
+            if [ "$(gh pr view "$pr" --json labels --jq '[.labels[].name] | index("autopilot") != null')" != true ]; then
+              if ! GH_TOKEN="$AUTOPILOT_TOKEN" gh pr merge --disable-auto "$pr"; then
+                echo "::error title=Auto-merge still armed::PR #$pr lost its 'autopilot' label while being armed and could not be disarmed. Disable auto-merge from the PR page."
+                failed=1
+              fi
+              continue
+            fi
+            echo "::notice::PR #$pr: auto-merge re-armed (last turned off: $reason)."
+          done <<< "$candidates"
+          exit "$failed"
