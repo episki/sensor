@@ -69,7 +69,7 @@ func TestMissingFailedOrRefusedQueryIsAnErrorNotAVerdict(t *testing.T) {
 }
 
 func TestDiskEncryption(t *testing.T) {
-	on := one(t, Darwin, "disk_encryption", Inputs{"disk_encryption": ran(osquery.Row{"name": "/dev/disk3s1", "filevault_status": "on"})})
+	on := one(t, Darwin, "disk_encryption", Inputs{"disk_encryption": ran(osquery.Row{"name": "/dev/disk3s5", "filevault_status": "on", "user_uuid": "A1B2"})})
 	off := one(t, Darwin, "disk_encryption", Inputs{"disk_encryption": ran(osquery.Row{"name": "/dev/disk3s1", "filevault_status": "off", "encrypted": "1"})})
 	if on.Status != Pass || off.Status != Fail {
 		t.Fatalf("filevault: on=%s off=%s", on.Status, off.Status)
@@ -101,16 +101,89 @@ func TestDiskEncryption(t *testing.T) {
 	if r := luks(root, []osquery.Row{{"name": "/dev/dm-0", "encrypted": "1", "type": "crypt"}}); r.Status != Pass {
 		t.Fatalf("luks root: %+v", r)
 	}
-	lvm := []osquery.Row{{"path": "/", "device": "/dev/mapper/vg-root", "device_alias": "/dev/dm-1"}}
-	if r := luks(lvm, []osquery.Row{{"name": "/dev/dm-1", "encrypted": "0"}, {"name": "/dev/dm-0", "encrypted": "1", "type": "crypt"}}); r.Status != Pass {
-		t.Fatalf("lvm on luks: %+v", r)
-	}
 	plain := []osquery.Row{{"path": "/", "device": "/dev/sda2", "device_alias": "/dev/sda2"}}
 	if r := luks(plain, []osquery.Row{{"name": "/dev/sda2", "encrypted": "0"}}); r.Status != Fail {
 		t.Fatalf("plain root: %+v", r)
 	}
 	if r := luks(nil, nil); r.Status != Error {
 		t.Fatalf("no root mount: %+v", r)
+	}
+}
+
+// TestFileVaultIsTheStartupDisks: only a volume a local user unlocks (osquery's
+// user_uuid) speaks for the startup disk; FileVault on an external or
+// secondary volume does not.
+func TestFileVaultIsTheStartupDisks(t *testing.T) {
+	vol := func(name, fv, user string) osquery.Row {
+		return osquery.Row{"name": name, "filevault_status": fv, "user_uuid": user}
+	}
+	cases := []struct {
+		name string
+		vols []osquery.Row
+		want string
+	}{
+		{"startup data volume on", []osquery.Row{vol("/dev/disk3s1", "on", ""), vol("/dev/disk3s5", "on", "A1B2"), vol("/dev/disk3s2", "off", "")}, Pass},
+		{"unencrypted startup, encrypted external", []osquery.Row{vol("/dev/disk3s5", "off", ""), vol("/dev/disk4s1", "on", "")}, Error},
+		{"encrypted external only, startup status unknown", []osquery.Row{vol("/dev/disk3s5", "unknown", ""), vol("/dev/disk4s1", "on", "")}, Error},
+		{"everything off", []osquery.Row{vol("/dev/disk3s1", "off", ""), vol("/dev/disk3s5", "off", "")}, Fail},
+		{"no status anywhere", []osquery.Row{vol("/dev/disk0", "unknown", ""), vol("/dev/disk0s1", "", "")}, Error},
+		{"no volumes", nil, Error},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := one(t, Darwin, "disk_encryption", Inputs{"disk_encryption": ran(c.vols...)})
+			if r.Status != c.want {
+				t.Fatalf("got %s (%s), want %s", r.Status, r.Details, c.want)
+			}
+			if r.Status == Error && r.Observed != nil {
+				t.Fatalf("an error carries no observed facts: %+v", r)
+			}
+		})
+	}
+}
+
+// TestLinuxRootMustBeShownEncrypted: root passes only when osquery reports
+// root's own device encrypted (directly, or inherited from the crypt device
+// under it). An encrypted device elsewhere never passes root.
+func TestLinuxRootMustBeShownEncrypted(t *testing.T) {
+	mount := func(device, alias string) osquery.Row {
+		return osquery.Row{"path": "/", "device": device, "device_alias": alias}
+	}
+	dev := func(name, enc, typ string) osquery.Row {
+		return osquery.Row{"name": name, "encrypted": enc, "type": typ}
+	}
+	luks := dev("/dev/dm-0", "1", "LUKS2-aes-xts-plain64")
+	cases := []struct {
+		name  string
+		root  osquery.Row
+		devs  []osquery.Row
+		want  string
+		facts bool
+	}{
+		{"root on luks", mount("/dev/mapper/luks-root", "/dev/dm-0"), []osquery.Row{luks}, Pass, true},
+		{"lvm on luks, inherited by the lv", mount("/dev/mapper/vg-root", "/dev/dm-1"),
+			[]osquery.Row{luks, dev("/dev/dm-1", "1", "LUKS2-aes-xts-plain64")}, Pass, true},
+		{"lvm root, ancestry not reported, a crypt device is open", mount("/dev/mapper/vg-root", "/dev/dm-1"),
+			[]osquery.Row{luks, dev("/dev/dm-1", "0", "")}, Error, false},
+		{"unencrypted lvm root, unrelated luks data disk", mount("/dev/mapper/vg-root", "/dev/dm-1"),
+			[]osquery.Row{dev("/dev/dm-1", "0", ""), dev("/dev/dm-2", "1", "LUKS2-aes-xts-plain64"), dev("/dev/dm-3", "1", "LUKS2-aes-xts-plain64")}, Error, false},
+		{"unencrypted partition root, unrelated luks data disk", mount("/dev/sda2", "/dev/sda2"),
+			[]osquery.Row{dev("/dev/sda2", "0", ""), luks}, Fail, true},
+		{"lvm root, nothing encrypted on the host", mount("/dev/mapper/vg-root", "/dev/dm-1"),
+			[]osquery.Row{dev("/dev/sda3", "0", ""), dev("/dev/dm-1", "0", "")}, Fail, true},
+		{"md raid root, unrelated luks", mount("/dev/md0", "/dev/md0"), []osquery.Row{dev("/dev/md0", "0", ""), luks}, Error, false},
+		{"root device not among block devices (zfs)", mount("rpool/ROOT/ubuntu", ""), []osquery.Row{luks}, Error, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := one(t, Linux, "disk_encryption", Inputs{"mounts_linux": ran(c.root), "disk_encryption_linux": ran(c.devs...)})
+			if r.Status != c.want {
+				t.Fatalf("got %s (%s), want %s", r.Status, r.Details, c.want)
+			}
+			if (r.Observed != nil) != c.facts {
+				t.Fatalf("observed facts: %+v", r.Observed)
+			}
+		})
 	}
 }
 
@@ -190,6 +263,60 @@ func TestPasswordManager(t *testing.T) {
 	}
 }
 
+// TestPasswordManagerMatchesExactIdentifiers: a product is named by a whole
+// bundle id, a whole package name, or its product name (alone or followed by
+// a space), never by a substring.
+func TestPasswordManagerMatchesExactIdentifiers(t *testing.T) {
+	app := func(name, bundle string) Inputs {
+		return Inputs{"apps": ran(osquery.Row{"name": name, "bundle_identifier": bundle})}
+	}
+	prog := func(name string) Inputs { return Inputs{"programs": ran(osquery.Row{"name": name})} }
+	deb := func(name string) Inputs {
+		return Inputs{"deb_packages": ran(osquery.Row{"name": name}), "rpm_packages": ran()}
+	}
+	rpm := func(name string) Inputs {
+		return Inputs{"deb_packages": ran(), "rpm_packages": ran(osquery.Row{"name": name})}
+	}
+	cases := []struct {
+		name, platform string
+		in             Inputs
+		want, product  string
+	}{
+		{"linux clickhouse-keeper is not Keeper", Linux, deb("clickhouse-keeper"), Fail, ""},
+		{"linux zookeeper is not Keeper", Linux, rpm("zookeeper"), Fail, ""},
+		{"linux passbolt server is not a client", Linux, deb("passbolt-ce-server"), Fail, ""},
+		{"linux keepassxc", Linux, deb("keepassxc"), Pass, "KeePassXC"},
+		{"linux keeper desktop", Linux, deb("keeperpasswordmanager"), Pass, "Keeper"},
+		{"linux 1password rpm", Linux, rpm("1password"), Pass, "1Password"},
+		{"linux 1password-cli alone", Linux, deb("1password-cli"), Fail, ""},
+		{"mac 1password 7", Darwin, app("1Password 7.app", "com.agilebits.onepassword7"), Pass, "1Password"},
+		{"mac keeper by bundle id", Darwin, app("Keeper Password Manager.app", "com.keepersecurity.passwordmanager"), Pass, "Keeper"},
+		{"mac clickhouse keeper", Darwin, app("ClickHouse Keeper.app", "com.clickhouse.keeper"), Fail, ""},
+		{"mac bundle id is compared whole", Darwin, app("Helper.app", "com.example.bitwarden.desktop.helper"), Fail, ""},
+		{"mac proton pass by name", Darwin, app("Proton Pass.app", ""), Pass, "Proton Pass"},
+		{"mac proton vpn", Darwin, app("Proton VPN.app", "ch.protonvpn.mac"), Fail, ""},
+		{"windows keeper", Windows, prog("Keeper Password Manager"), Pass, "Keeper"},
+		{"windows bitwarden with version", Windows, prog("Bitwarden 2024.6.4"), Pass, "Bitwarden"},
+		{"windows keepass", Windows, prog("KeePass Password Safe 2.57.1"), Pass, "KeePass"},
+		{"windows lastpass", Windows, prog("LastPass (uninstall only)"), Pass, "LastPass"},
+		{"windows apache zookeeper", Windows, prog("Apache ZooKeeper"), Fail, ""},
+		{"windows a name that only starts like one", Windows, prog("Enpassant Chess"), Fail, ""},
+		{"windows keeper alone is not Keeper", Windows, prog("Keeper"), Fail, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := one(t, c.platform, "password_manager", c.in)
+			if r.Status != c.want {
+				t.Fatalf("got %s (%s), want %s", r.Status, r.Details, c.want)
+			}
+			products, _ := r.Observed["products"].([]string)
+			if c.product != "" && (len(products) != 1 || products[0] != c.product) {
+				t.Fatalf("products: %v, want [%s]", products, c.product)
+			}
+		})
+	}
+}
+
 func TestOSUpdates(t *testing.T) {
 	wsc := func(v string) Result {
 		return one(t, Windows, "os_updates", Inputs{"windows_security_center": ran(osquery.Row{"autoupdate": v})})
@@ -225,20 +352,121 @@ func TestFirewall(t *testing.T) {
 	if r := one(t, Windows, "firewall", Inputs{"windows_security_center": ran(osquery.Row{"firewall": "Poor"})}); r.Status != Fail {
 		t.Fatalf("windows: %+v", r)
 	}
-	ipt := func(rows ...osquery.Row) string {
-		return one(t, Linux, "firewall", Inputs{"iptables": ran(rows...)}).Status
+}
+
+// iptRow is an osquery iptables rule row; chainRow the row osquery emits for
+// the chain itself, after its rules.
+func iptRow(chain, policy, target string, cond ...string) osquery.Row {
+	r := osquery.Row{
+		"filter_name": "filter", "chain": chain, "policy": policy, "target": target,
+		"match": "no", "protocol": "0", "iniface": "all", "outiface": "all",
+		"src_ip": "0.0.0.0", "src_mask": "0.0.0.0", "dst_ip": "0.0.0.0", "dst_mask": "0.0.0.0",
 	}
-	if ipt(osquery.Row{"filter_name": "filter", "chain": "INPUT", "policy": "DROP"}) != Pass {
-		t.Fatal("drop policy")
+	for i := 0; i+1 < len(cond); i += 2 {
+		r[cond[i]] = cond[i+1]
 	}
-	if ipt(osquery.Row{"filter_name": "filter", "chain": "INPUT", "policy": "ACCEPT", "target": "ufw-before-input"}) != Pass {
-		t.Fatal("ufw chains")
+	return r
+}
+
+func chainRow(chain, policy string) osquery.Row {
+	return osquery.Row{"filter_name": "filter", "chain": chain, "policy": policy, "packets": "0", "bytes": "0"}
+}
+
+// TestIptablesRequiresEffectiveBlocking: a pass needs a DROP policy or an
+// unconditional DROP / REJECT that traffic reaches before any unconditional
+// ACCEPT, following jumps in rule order. Logging, marking, chains that
+// return, and rules for some traffic only are not a default deny.
+func TestIptablesRequiresEffectiveBlocking(t *testing.T) {
+	tcp22 := []string{"protocol", "6", "match", "yes", "dst_port", "22:22"}
+	lo := []string{"iniface", "lo"}
+	related := []string{"match", "yes"}
+	oneIP := []string{"src_ip", "203.0.113.9", "src_mask", "255.255.255.255"}
+	cases := []struct {
+		name string
+		rows []osquery.Row
+		want string
+	}{
+		{"drop policy, no rules", []osquery.Row{chainRow("INPUT", "DROP")}, Pass},
+		{"accept policy, no rules", []osquery.Row{chainRow("INPUT", "ACCEPT")}, Fail},
+		{"accept policy, LOG only", []osquery.Row{iptRow("INPUT", "ACCEPT", "LOG"), chainRow("INPUT", "ACCEPT")}, Fail},
+		{"accept policy, NFLOG only", []osquery.Row{iptRow("INPUT", "ACCEPT", "NFLOG"), chainRow("INPUT", "ACCEPT")}, Fail},
+		{"accept policy, a rule with no target", []osquery.Row{iptRow("INPUT", "ACCEPT", ""), chainRow("INPUT", "ACCEPT")}, Fail},
+		{"accept policy, RETURN", []osquery.Row{iptRow("INPUT", "ACCEPT", "RETURN"), iptRow("INPUT", "ACCEPT", "DROP"), chainRow("INPUT", "ACCEPT")}, Fail},
+		{"accept policy, jump to a chain that only returns", []osquery.Row{
+			iptRow("INPUT", "ACCEPT", "audit"), chainRow("INPUT", "ACCEPT"),
+			iptRow("audit", "", "LOG"), iptRow("audit", "", "RETURN"), chainRow("audit", ""),
+		}, Fail},
+		{"accept policy, jump to an empty chain", []osquery.Row{
+			iptRow("INPUT", "ACCEPT", "INPUT_direct"), chainRow("INPUT", "ACCEPT"), chainRow("INPUT_direct", ""),
+		}, Fail},
+		{"accept policy, fail2ban rejects one address", []osquery.Row{
+			iptRow("INPUT", "ACCEPT", "f2b-sshd", tcp22...), chainRow("INPUT", "ACCEPT"),
+			iptRow("f2b-sshd", "", "REJECT", oneIP...), iptRow("f2b-sshd", "", "RETURN"), chainRow("f2b-sshd", ""),
+		}, Fail},
+		{"accept policy, a conditional DROP only", []osquery.Row{iptRow("INPUT", "ACCEPT", "DROP", tcp22...), chainRow("INPUT", "ACCEPT")}, Fail},
+		{"accept policy, catch-all REJECT after exceptions (firewalld)", []osquery.Row{
+			iptRow("INPUT", "ACCEPT", "ACCEPT", related...),
+			iptRow("INPUT", "ACCEPT", "ACCEPT", lo...),
+			iptRow("INPUT", "ACCEPT", "INPUT_direct"),
+			iptRow("INPUT", "ACCEPT", "INPUT_ZONES"),
+			iptRow("INPUT", "ACCEPT", "DROP", related...),
+			iptRow("INPUT", "ACCEPT", "REJECT"),
+			chainRow("INPUT", "ACCEPT"),
+			chainRow("INPUT_direct", ""),
+			iptRow("INPUT_ZONES", "", "IN_public", "iniface", "eth0"),
+			iptRow("INPUT_ZONES", "", "IN_public"),
+			chainRow("INPUT_ZONES", ""),
+			iptRow("IN_public", "", "ACCEPT", tcp22...),
+			chainRow("IN_public", ""),
+		}, Pass},
+		{"catch-all DROP in a chain INPUT jumps to", []osquery.Row{
+			iptRow("INPUT", "ACCEPT", "my-fw"), chainRow("INPUT", "ACCEPT"),
+			iptRow("my-fw", "", "ACCEPT", tcp22...), iptRow("my-fw", "", "DROP"), chainRow("my-fw", ""),
+		}, Pass},
+		{"catch-all DROP only for traffic a conditional RETURN did not send back (ufw allow-incoming)", []osquery.Row{
+			iptRow("INPUT", "ACCEPT", "ufw-before-input"), chainRow("INPUT", "ACCEPT"),
+			iptRow("ufw-before-input", "", "ACCEPT", lo...), iptRow("ufw-before-input", "", "ufw-not-local"), chainRow("ufw-before-input", ""),
+			iptRow("ufw-not-local", "", "RETURN", related...), iptRow("ufw-not-local", "", "DROP"), chainRow("ufw-not-local", ""),
+		}, Fail},
+		{"conditional jump to a chain with a catch-all DROP", []osquery.Row{
+			iptRow("INPUT", "ACCEPT", "ssh-guard", tcp22...), chainRow("INPUT", "ACCEPT"),
+			iptRow("ssh-guard", "", "DROP"), chainRow("ssh-guard", ""),
+		}, Fail},
+		{"ufw default deny", []osquery.Row{
+			iptRow("INPUT", "DROP", "ufw-before-input"), chainRow("INPUT", "DROP"),
+			iptRow("ufw-before-input", "", "ACCEPT", lo...), chainRow("ufw-before-input", ""),
+		}, Pass},
+		{"drop policy, unconditional ACCEPT first", []osquery.Row{iptRow("INPUT", "DROP", "ACCEPT"), chainRow("INPUT", "DROP")}, Fail},
+		{"drop policy, jump to a chain that accepts everything", []osquery.Row{
+			iptRow("INPUT", "DROP", "allow-all"), chainRow("INPUT", "DROP"), iptRow("allow-all", "", "ACCEPT"), chainRow("allow-all", ""),
+		}, Fail},
+		{"unconditional ACCEPT before the catch-all DROP", []osquery.Row{
+			iptRow("INPUT", "ACCEPT", "ACCEPT"), iptRow("INPUT", "ACCEPT", "DROP"), chainRow("INPUT", "ACCEPT"),
+		}, Fail},
+		{"negated source is a condition", []osquery.Row{
+			iptRow("INPUT", "ACCEPT", "DROP", "src_ip", "!10.0.0.0", "src_mask", "255.0.0.0"), chainRow("INPUT", "ACCEPT"),
+		}, Fail},
+		{"everything to NFQUEUE", []osquery.Row{iptRow("INPUT", "ACCEPT", "NFQUEUE"), chainRow("INPUT", "ACCEPT")}, Error},
+		{"jump to a chain osquery did not report", []osquery.Row{iptRow("INPUT", "ACCEPT", "missing-chain"), chainRow("INPUT", "ACCEPT")}, Error},
+		{"jump loop", []osquery.Row{
+			iptRow("INPUT", "ACCEPT", "a"), chainRow("INPUT", "ACCEPT"),
+			iptRow("a", "", "b"), chainRow("a", ""), iptRow("b", "", "a"), chainRow("b", ""),
+		}, Error},
+		{"conditional NFQUEUE is an exception", []osquery.Row{
+			iptRow("INPUT", "ACCEPT", "NFQUEUE", tcp22...), iptRow("INPUT", "ACCEPT", "DROP"), chainRow("INPUT", "ACCEPT"),
+		}, Pass},
+		{"nat table rules are not filtering", []osquery.Row{
+			chainRow("INPUT", "ACCEPT"), {"filter_name": "nat", "chain": "INPUT", "policy": "ACCEPT", "target": "DROP", "match": "no"},
+		}, Fail},
+		{"no INPUT chain", nil, Error},
 	}
-	if ipt(osquery.Row{"filter_name": "filter", "chain": "INPUT", "policy": "ACCEPT", "target": ""}) != Fail {
-		t.Fatal("accept everything")
-	}
-	if ipt() != Error {
-		t.Fatal("nothing readable")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := one(t, Linux, "firewall", Inputs{"iptables": ran(c.rows...)})
+			if r.Status != c.want {
+				t.Fatalf("got %s (%s), want %s", r.Status, r.Details, c.want)
+			}
+		})
 	}
 }
 

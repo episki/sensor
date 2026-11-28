@@ -107,16 +107,40 @@ var evaluators = map[string]evaluator{
 func diskEncryption(platform string, rows map[string][]osquery.Row) (string, string, map[string]any) {
 	switch platform {
 	case Darwin:
+		// osquery reports every block device, external and secondary disks
+		// included, and the pack sends no macOS mounts, so the volume mounted
+		// at / or /System/Volumes/Data cannot be named. What ties a volume to
+		// the startup disk is who unlocks it: osquery sets user_uuid only when
+		// one of the volume's FileVault crypto users is a local account, which
+		// is the startup volume group. An external or secondary volume
+		// encrypted with a disk password or recovery key has no such user, and
+		// its encryption says nothing about the startup disk.
 		vols := rows["disk_encryption"]
 		if len(vols) == 0 {
 			return Error, "osquery reported no volumes.", nil
 		}
+		var startupOn, otherOn, off bool
 		for _, v := range vols {
-			if strings.EqualFold(v["filevault_status"], "on") {
-				return Pass, "FileVault is on.", map[string]any{"filevault": "on"}
+			switch strings.ToLower(strings.TrimSpace(v["filevault_status"])) {
+			case "on":
+				if strings.TrimSpace(v["user_uuid"]) != "" {
+					startupOn = true
+				} else {
+					otherOn = true
+				}
+			case "off":
+				off = true
 			}
 		}
-		return Fail, "FileVault is off.", map[string]any{"filevault": "off"}
+		switch {
+		case startupOn:
+			return Pass, "FileVault is on for the startup disk (a local user unlocks it).", map[string]any{"filevault": "on"}
+		case otherOn:
+			return Error, "FileVault is on only for volumes no local user unlocks (external or secondary disks), so the startup disk's FileVault status is not established.", nil
+		case off:
+			return Fail, "FileVault is off.", map[string]any{"filevault": "off"}
+		}
+		return Error, "osquery reported no FileVault status for any volume.", nil
 	case Windows:
 		vols := rows["bitlocker_info"]
 		if len(vols) == 0 {
@@ -144,26 +168,49 @@ func diskEncryption(platform string, rows map[string][]osquery.Row) (string, str
 		}
 		dev := firstNonEmpty(root["device_alias"], root["device"])
 		devs := rows["disk_encryption_linux"]
+		var rootDev osquery.Row
 		for _, d := range devs {
-			if d["name"] == dev || d["name"] == root["device"] {
-				if d["encrypted"] == "1" {
-					return Pass, fmt.Sprintf("The root filesystem (%s) is on an encrypted device.", dev), map[string]any{"root_device": dev, "type": d["type"]}
-				}
+			if n := d["name"]; n != "" && (n == root["device_alias"] || n == root["device"]) {
+				rootDev = d
+				break
 			}
 		}
-		// LVM on LUKS: the root logical volume is not itself the crypt device,
-		// but a device-mapper root on a host whose crypt device is open is the
-		// standard full-disk layout.
-		if strings.HasPrefix(dev, "/dev/mapper/") || strings.HasPrefix(dev, "/dev/dm-") {
+		if rootDev == nil {
+			return Error, fmt.Sprintf("The root filesystem's device (%s) is not among the block devices osquery reported, so its encryption is not established.", dev), nil
+		}
+		// osquery marks a device encrypted when it is an open dm-crypt device
+		// or sits on one: it inherits the status down the block-device tree,
+		// LVM logical volumes included.
+		if rootDev["encrypted"] == "1" {
+			return Pass, fmt.Sprintf("The root filesystem (%s) is on an encrypted device.", dev), map[string]any{"root_device": dev, "type": rootDev["type"]}
+		}
+		// That inheritance needs the parent link, which osquery does not
+		// always find for a stacked device (device-mapper, md): an LVM root on
+		// LUKS can read unencrypted. An encrypted device elsewhere on the host
+		// may or may not back root, so that is unverified, not a pass and not
+		// a fail. Only a host with no encrypted device at all fails here.
+		if isStackedDevice(dev) || isStackedDevice(root["device"]) {
 			for _, d := range devs {
-				if d["encrypted"] == "1" && strings.Contains(strings.ToLower(d["type"]), "crypt") {
-					return Pass, fmt.Sprintf("The root filesystem (%s) is on device-mapper above an encrypted volume (%s).", dev, d["name"]), map[string]any{"root_device": dev, "type": d["type"]}
+				if d["encrypted"] == "1" {
+					return Error, fmt.Sprintf("The root filesystem (%s) is on a stacked device that osquery did not tie to an encrypted device; %s is encrypted, but whether it backs root is not established.", dev, d["name"]), nil
 				}
 			}
 		}
 		return Fail, fmt.Sprintf("The root filesystem (%s) is not on an encrypted device.", dev), map[string]any{"root_device": dev}
 	}
 	return NA, "", nil
+}
+
+// isStackedDevice reports whether a Linux block device is built on other
+// block devices (device-mapper: LVM, dm-crypt; md RAID), whose ancestry
+// osquery may not report.
+func isStackedDevice(dev string) bool {
+	for _, p := range []string{"/dev/mapper/", "/dev/dm-", "/dev/md"} {
+		if strings.HasPrefix(dev, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // ───────────────────────────── screen lock (macOS) ─────────────────────────────
@@ -293,58 +340,105 @@ func isBuiltinWindowsAV(name string) bool {
 
 // ───────────────────────────── password manager ─────────────────────────────
 
-// passwordManagers are matched as substrings of an app's name or bundle id
-// (macOS), a program's name (Windows) or a package name (Linux), lowercase.
-var passwordManagers = []struct{ token, product string }{
-	{"1password", "1Password"},
-	{"onepassword", "1Password"},
-	{"bitwarden", "Bitwarden"},
-	{"lastpass", "LastPass"},
-	{"dashlane", "Dashlane"},
-	{"keeper", "Keeper"},
-	{"keepassxc", "KeePassXC"},
-	{"keepass", "KeePass"},
-	{"macpass", "MacPass"},
-	{"strongbox", "Strongbox"},
-	{"enpass", "Enpass"},
-	{"nordpass", "NordPass"},
-	{"proton pass", "Proton Pass"},
-	{"proton-pass", "Proton Pass"},
-	{"me.proton.pass", "Proton Pass"},
-	{"roboform", "RoboForm"},
-	{"passbolt", "Passbolt"},
+// passwordManagerProduct is one product and the exact identifiers that name it.
+// Nothing is a substring match: "keeper" alone would take clickhouse-keeper
+// or ZooKeeper for Keeper.
+type passwordManagerProduct struct {
+	product string
+	// bundleIDs are macOS bundle identifiers, compared whole.
+	bundleIDs []string
+	// macNames are macOS app names without ".app", and winNames Windows
+	// program display names: the product name alone, or followed by a space
+	// and more (a version, "(uninstall only)").
+	macNames, winNames []string
+	// packages are deb / rpm package names, compared whole.
+	packages []string
 }
 
+// passwordManagers are compared lowercase.
+var passwordManagers = []passwordManagerProduct{
+	{product: "1Password",
+		bundleIDs: []string{"com.1password.1password", "com.agilebits.onepassword7", "com.agilebits.onepassword-osx", "com.agilebits.onepassword4"},
+		macNames:  []string{"1password"}, winNames: []string{"1password"}, packages: []string{"1password"}},
+	{product: "Bitwarden", bundleIDs: []string{"com.bitwarden.desktop"},
+		macNames: []string{"bitwarden"}, winNames: []string{"bitwarden"}, packages: []string{"bitwarden"}},
+	{product: "LastPass", bundleIDs: []string{"com.lastpass.lastpass"},
+		macNames: []string{"lastpass"}, winNames: []string{"lastpass"}, packages: []string{"lastpass-cli"}},
+	{product: "Dashlane", bundleIDs: []string{"com.dashlane.dashlanephonefinal"},
+		macNames: []string{"dashlane"}, winNames: []string{"dashlane"}},
+	{product: "Keeper", bundleIDs: []string{"com.keepersecurity.passwordmanager"},
+		macNames: []string{"keeper password manager"}, winNames: []string{"keeper password manager"},
+		packages: []string{"keeperpasswordmanager", "keeper-password-manager"}},
+	{product: "KeePassXC", bundleIDs: []string{"org.keepassxc.keepassxc"},
+		macNames: []string{"keepassxc"}, winNames: []string{"keepassxc"}, packages: []string{"keepassxc"}},
+	{product: "KeePass", winNames: []string{"keepass password safe"}, packages: []string{"keepass2", "keepass"}},
+	{product: "MacPass", bundleIDs: []string{"com.hicknhacksoftware.macpass"}, macNames: []string{"macpass"}},
+	{product: "Strongbox", bundleIDs: []string{"com.markmcguill.strongbox.mac", "com.markmcguill.strongbox.mac.pro"},
+		macNames: []string{"strongbox"}},
+	{product: "Enpass", bundleIDs: []string{"in.sinew.enpass-desktop"},
+		macNames: []string{"enpass"}, winNames: []string{"enpass"}, packages: []string{"enpass"}},
+	{product: "NordPass", bundleIDs: []string{"com.nordsec.nordpass"},
+		macNames: []string{"nordpass"}, winNames: []string{"nordpass"}, packages: []string{"nordpass"}},
+	{product: "Proton Pass", bundleIDs: []string{"me.proton.pass.electron"},
+		macNames: []string{"proton pass"}, winNames: []string{"proton pass"}, packages: []string{"proton-pass"}},
+	{product: "RoboForm", macNames: []string{"roboform"}, winNames: []string{"roboform"}},
+}
+
+// productName reports whether name is base alone or base, a space and more.
+func productName(name, base string) bool {
+	return name == base || strings.HasPrefix(name, base+" ")
+}
+
+func anyOf(v string, set []string, match func(v, s string) bool) bool {
+	if v == "" {
+		return false
+	}
+	for _, s := range set {
+		if match(v, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func equal(a, b string) bool { return a == b }
+
 func passwordManager(platform string, rows map[string][]osquery.Row) (string, string, map[string]any) {
-	var fields [][]string
+	norm := func(v string) string { return strings.ToLower(strings.TrimSpace(v)) }
+	found := map[string]bool{}
 	switch platform {
 	case Darwin:
 		for _, a := range rows["apps"] {
-			fields = append(fields, []string{a["name"], a["bundle_identifier"]})
-		}
-	case Windows:
-		for _, p := range rows["programs"] {
-			fields = append(fields, []string{p["name"]})
-		}
-	case Linux:
-		for _, n := range []string{"deb_packages", "rpm_packages"} {
-			for _, p := range rows[n] {
-				fields = append(fields, []string{p["name"]})
-			}
-		}
-	default:
-		return NA, "", nil
-	}
-	found := map[string]bool{}
-	for _, f := range fields {
-		for _, v := range f {
-			low := strings.ToLower(v)
+			name := strings.TrimSuffix(norm(a["name"]), ".app")
+			bundle := norm(a["bundle_identifier"])
 			for _, pm := range passwordManagers {
-				if low != "" && strings.Contains(low, pm.token) {
+				if anyOf(bundle, pm.bundleIDs, equal) || anyOf(name, pm.macNames, productName) {
 					found[pm.product] = true
 				}
 			}
 		}
+	case Windows:
+		for _, p := range rows["programs"] {
+			name := norm(p["name"])
+			for _, pm := range passwordManagers {
+				if anyOf(name, pm.winNames, productName) {
+					found[pm.product] = true
+				}
+			}
+		}
+	case Linux:
+		for _, n := range []string{"deb_packages", "rpm_packages"} {
+			for _, p := range rows[n] {
+				name := norm(p["name"])
+				for _, pm := range passwordManagers {
+					if anyOf(name, pm.packages, equal) {
+						found[pm.product] = true
+					}
+				}
+			}
+		}
+	default:
+		return NA, "", nil
 	}
 	products := sortedKeys(found)
 	if len(products) == 0 {
@@ -427,32 +521,172 @@ func firewall(platform string, rows map[string][]osquery.Row) (string, string, m
 		}
 		return Error, "The firewall's state is not monitored (" + v + ").", nil
 	case Linux:
-		var input []osquery.Row
-		for _, r := range rows["iptables"] {
-			if (r["filter_name"] == "" || r["filter_name"] == "filter") && r["chain"] == "INPUT" {
-				input = append(input, r)
-			}
-		}
-		if len(input) == 0 {
-			return Error, "No iptables INPUT chain was reported (an nftables-only host is not read by osquery).", nil
-		}
-		rules := 0
-		for _, r := range input {
-			switch strings.ToUpper(r["policy"]) {
-			case "DROP", "REJECT":
-				return Pass, "The INPUT chain drops by default.", map[string]any{"input_policy": strings.ToUpper(r["policy"])}
-			}
-			t := strings.ToUpper(strings.TrimSpace(r["target"]))
-			if t != "" && t != "ACCEPT" && t != "RETURN" {
-				rules++
-			}
-		}
-		if rules > 0 {
-			return Pass, fmt.Sprintf("The INPUT chain filters traffic (%d rule(s)).", rules), map[string]any{"input_rules": rules}
-		}
-		return Fail, "The INPUT chain accepts everything: no host firewall is filtering.", map[string]any{"input_policy": strings.ToUpper(input[0]["policy"]), "input_rules": 0}
+		return iptablesFirewall(rows["iptables"])
 	}
 	return NA, "", nil
+}
+
+// iptables verdicts for the traffic that reaches a point in a chain.
+const (
+	iptBlock       = "block"       // dropped or rejected
+	iptAccept      = "accept"      // accepted
+	iptFallthrough = "fallthrough" // carries on after the chain (to the caller, or the policy)
+	iptUnknown     = "unknown"     // a verdict this evaluator cannot read
+)
+
+// iptMaxDepth bounds how deep jumps between chains are followed.
+const iptMaxDepth = 16
+
+// iptNonTerminating are filter-table targets that record or mark a packet
+// and let it carry on to the next rule.
+var iptNonTerminating = map[string]bool{
+	"LOG": true, "NFLOG": true, "ULOG": true, "AUDIT": true, "TRACE": true,
+	"MARK": true, "CONNMARK": true, "SECMARK": true, "CONNSECMARK": true,
+	"CLASSIFY": true, "TCPMSS": true, "SET": true, "IDLETIMER": true,
+	"LED": true, "DSCP": true, "TOS": true, "CHECKSUM": true,
+}
+
+type iptRule struct {
+	target string
+	// unconditional: the rule matches every packet (any protocol, address
+	// and interface, and no match extension).
+	unconditional bool
+}
+
+type iptChain struct {
+	policy string
+	rules  []iptRule
+}
+
+// iptablesFirewall passes only on evidence that the filter table's INPUT
+// chain blocks whatever its rules do not explicitly let in: a DROP policy,
+// or an unconditional DROP / REJECT that traffic reaches before any
+// unconditional ACCEPT. It follows jumps to user chains in rule order.
+// Rules that match only some traffic (an ACCEPT for one port, a fail2ban
+// REJECT for one address) are the exceptions a firewall makes, not a
+// default; logging and marking targets (LOG, NFLOG) filter nothing. A
+// verdict it cannot read (NFQUEUE, an unknown target, a chain osquery did
+// not report, a jump loop) is an error, never a pass.
+//
+// Limits of osquery's iptables table: IPv4 only, and it reports neither the
+// fragment flag nor jump-versus-goto, so "-f -j DROP" reads as
+// unconditional and a goto is followed as a jump.
+func iptablesFirewall(rows []osquery.Row) (string, string, map[string]any) {
+	chains := map[string]*iptChain{}
+	for _, r := range rows {
+		if f := r["filter_name"]; f != "" && f != "filter" {
+			continue
+		}
+		name := r["chain"]
+		c := chains[name]
+		if c == nil {
+			c = &iptChain{}
+			chains[name] = c
+		}
+		if p := strings.ToUpper(strings.TrimSpace(r["policy"])); p != "" {
+			c.policy = p
+		}
+		// osquery emits each rule (match "yes" or "no"), then one row for the
+		// chain itself, with no rule columns.
+		switch r["match"] {
+		case "yes", "no":
+			c.rules = append(c.rules, iptRule{target: strings.TrimSpace(r["target"]), unconditional: iptUnconditional(r)})
+		}
+	}
+	input := chains["INPUT"]
+	if input == nil {
+		return Error, "No iptables INPUT chain was reported (an nftables-only host is not read by osquery).", nil
+	}
+	obs := map[string]any{"input_policy": input.policy, "input_rules": len(input.rules)}
+	verdict := iptWalk(chains, "INPUT", true, map[string]bool{}, 0)
+	if verdict == iptFallthrough {
+		switch input.policy {
+		case "DROP":
+			verdict = iptBlock
+		case "ACCEPT":
+			verdict = iptAccept
+		default:
+			return Error, fmt.Sprintf("The INPUT chain's policy is not readable (%q).", input.policy), nil
+		}
+		if verdict == iptBlock {
+			return Pass, "The INPUT chain drops by default.", obs
+		}
+		return Fail, "The INPUT chain accepts by default and no rule blocks the traffic its other rules do not accept: no host firewall is filtering.", obs
+	}
+	switch verdict {
+	case iptBlock:
+		return Pass, "The INPUT chain ends in a rule that blocks whatever its earlier rules did not accept.", obs
+	case iptAccept:
+		return Fail, "The INPUT chain accepts all traffic in a rule that matches everything, before anything blocks it.", obs
+	}
+	return Error, "The INPUT chain sends all traffic to a target or chain whose verdict cannot be read, so whether it is filtered is not established.", nil
+}
+
+// iptUnconditional reports whether an osquery iptables rule row matches every
+// packet. Anything not shown to be a wildcard counts as a condition.
+func iptUnconditional(r osquery.Row) bool {
+	return r["match"] == "no" &&
+		r["protocol"] == "0" &&
+		(r["iniface"] == "all" || r["iniface"] == "") &&
+		(r["outiface"] == "all" || r["outiface"] == "") &&
+		r["src_mask"] == "0.0.0.0" && r["dst_mask"] == "0.0.0.0" &&
+		!strings.HasPrefix(r["src_ip"], "!") && !strings.HasPrefix(r["dst_ip"], "!")
+}
+
+// iptWalk returns the verdict for traffic that enters chain name and matches
+// none of its conditional rules. In a user chain, a conditional RETURN sends
+// part of the traffic back to the caller, so a later unconditional verdict
+// covers only the rest; the caller decides for the part that returned.
+func iptWalk(chains map[string]*iptChain, name string, builtin bool, onStack map[string]bool, depth int) string {
+	c := chains[name]
+	if c == nil || onStack[name] || depth > iptMaxDepth {
+		return iptUnknown
+	}
+	onStack[name] = true
+	defer delete(onStack, name)
+	partial := false
+	verdict := func(v string) string {
+		if partial && v != iptFallthrough {
+			return iptFallthrough
+		}
+		return v
+	}
+	for _, r := range c.rules {
+		// Targets and chain names are case-sensitive.
+		t := r.target
+		switch {
+		case t == "DROP" || t == "REJECT":
+			if r.unconditional {
+				return verdict(iptBlock)
+			}
+		case t == "ACCEPT":
+			if r.unconditional {
+				return verdict(iptAccept)
+			}
+		case t == "RETURN":
+			if r.unconditional {
+				return iptFallthrough
+			}
+			if !builtin {
+				partial = true
+			}
+		case t == "" || iptNonTerminating[t]:
+			// Counts, logs or marks, then carries on.
+		case chains[r.target] != nil:
+			if r.unconditional {
+				if v := iptWalk(chains, r.target, false, onStack, depth+1); v != iptFallthrough {
+					return verdict(v)
+				}
+			}
+		default:
+			// QUEUE, NFQUEUE, an extension target this evaluator does not
+			// know, or a chain osquery did not report.
+			if r.unconditional {
+				return verdict(iptUnknown)
+			}
+		}
+	}
+	return iptFallthrough
 }
 
 // ───────────────────────────── local administrators ─────────────────────────────
