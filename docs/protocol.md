@@ -50,6 +50,8 @@ The sensor branches on the HTTP status and, where present, `data.code`:
 | 400 | – (`data.field` names the field) | body failed validation | log, wait a normal interval (no hammering) |
 | 401 | – | missing, malformed, unknown, revoked or expired credential; token unknown/expired/revoked/used up. Deliberately the same for every cause. | try the pending secret (an unfinished rotation), then the previous one if inside its grace window; else mark "credentials rejected", log "re-enroll", retry hourly, reload credentials from disk each time |
 | 404 | – | route absent, **or** the `asset-inventory` feature is off for this sensor's workspace | log, retry hourly |
+| 404 | `collection_profile_not_found` | a collection names a profile that was removed or no longer applies | stop that run, drop its report, refetch the config |
+| 422 | `collection_path_refused` (`data.reason`) | the server's own check refused a collected path for its profile | skip the file with that reason |
 | 409 | `sensor_rotate_requires_current_secret` | `/rotate` authenticated by the previous secret naming a `next_secret` that is not the current one, or a concurrent rotation won | discard the pending secret, log, retry rotation in an hour |
 | 413 | `sensor_payload_too_large` | check-in body over 4 MiB | resend this check-in **without** `software` (heartbeat); try the snapshot again when the software queries next run |
 | 429 | – | enroll rate limit (20/min per IP) | enroll retries with backoff |
@@ -100,7 +102,11 @@ Enrolling hardware that already has a live sensor in the workspace (same
         "interval": 3600, "platform": "all", "description": "…" }
     ]
   },
-  "collection_profiles": [],
+  "collection_profiles": [
+    { "id": "uuid", "name": "Time sync", "os_family": "linux",
+      "allow": ["/etc/ntp.conf", "/etc/chrony/*.conf"], "deny": [],
+      "interval_seconds": 86400 }
+  ],
   "policy_version": "episki-baseline-<16 hex>"
 }
 ```
@@ -110,8 +116,13 @@ Enrolling hardware that already has a live sensor in the workspace (same
 - `policy_version` is a digest of the whole config. The sensor caches the
   config and refetches only when a check-in response carries a different
   `policy_version`.
-- `collection_profiles` is always `[]` until file collection ships
-  (EAOS-318). A non-empty list is logged and ignored (default deny).
+- `collection_profiles` are the files this sensor's workspace asks it to
+  collect ([collection.md](collection.md)). The server sends only profiles for
+  the sensor's OS (`linux`, `macos`, `windows`); the sensor still ignores one
+  for another OS, and refuses a profile with any invalid pattern whole (a run
+  reported with the skip `invalid_profile`). Every profile runs under the
+  compiled-in hard deny and the host policy, which the server cannot widen.
+  `interval_seconds` is floored at 300.
 
 Every query is checked by the local guard before it runs
 ([queries.md](queries.md)); a refused query is skipped and reported in
@@ -220,19 +231,70 @@ Answers `501 sensor_results_not_implemented` until EAOS-317. The sensor does
 not call it; posture queries in the pack run and only their row counts are
 kept locally.
 
-### `POST /api/sensor/v1/files/prepare` and `/files/complete` (not used in v1)
+### `POST /api/sensor/v1/files/prepare`, the upload, `POST /files/complete`
 
-Two-step upload of a small text file (≤ 1 MiB, `text/plain`, `text/csv`,
-`text/markdown`) collected on the device: `prepare {name, mime_type,
-size_bytes, checksum}` → `{artifact_id, storage_path, upload_token,
-content_type}`; the bytes go to Storage directly; `complete {artifact_id,
-name, mime_type, checksum, description?}` → `{ok, artifact_id, evidence_id}`.
+How a collected file becomes evidence: one versioned evidence record per
+device and path. The bytes never pass through an episki function: `prepare`
+mints a signed upload URL, the sensor PUTs the bytes to it, and `complete`
+makes the server read them back and hash them itself.
 
-v1 ships **no client for these routes**: nothing schedules a collection
-(`collection_profiles` is always empty), so the code would be dead, and
-`prepare` does not return its `upload_url` yet (see *Open server items*).
-File collection arrives with EAOS-318, behind a compiled-in
-allowlist.
+```json
+{ "name": "ntp.conf", "mime_type": "text/plain", "size_bytes": 120,
+  "checksum": "<sha-256 hex>",
+  "collection": { "profile_id": "uuid", "path": "/etc/ntp.conf",
+                  "real_path": "/private/etc/ntp.conf" } }
+```
+
+`path` is the normalised path as found, `real_path` its normalised real path
+(see [collection.md](collection.md#paths)). The server checks both against the
+profile itself and answers one of:
+
+- `{ "unchanged": true, "evidence_id": "uuid" }` — it already holds exactly
+  these bytes for this device and path. The sensor does **not** upload; the
+  record's "last verified" moves forward.
+- `{ "artifact_id", "storage_path", "upload_url", "upload_token",
+  "content_type" }` — upload, then complete.
+
+The upload is `PUT <upload_url>` with the raw bytes, `Content-Type:
+text/plain` and `x-upsert: false`. `upload_url` is on episki's storage origin,
+not the enrolled one, so it gets its own request: https only (http only to a
+loopback host with `--insecure-localhost`), redirects never followed, and the
+sensor's `Authorization` header is **never** sent (the URL's token is the
+credential). Errors never echo the URL.
+
+`complete` repeats `artifact_id`, `name`, `mime_type`, `checksum` and
+`collection`, and returns `{ "ok": true, "artifact_id", "evidence_id",
+"outcome": "new" | "changed" | "unchanged", "version" }`.
+
+Errors: `404 collection_profile_not_found` (the profile was removed or no
+longer applies to this device: the run stops and the config is refetched),
+`422 collection_path_refused` with `data.reason` (the server's own check
+refused the path; reported as that skip reason). Any other failure for one
+file is the skip `upload_failed` with a short detail; it never stops the run.
+
+Without `collection`, the pair records a single file as before (unused by the
+sensor).
+
+### `POST /api/sensor/v1/collections`
+
+One report per profile run, after its files:
+
+```json
+{ "profile_id": "uuid",
+  "started_at": "RFC 3339", "finished_at": "RFC 3339",
+  "host_policy": "none" | "applied" | "invalid" | "disabled",
+  "collected": [ { "path": "/etc/ntp.conf", "outcome": "unchanged", "evidence_id": "uuid" } ],
+  "skipped": [ { "path": "/etc/x.conf", "reason": "hard_deny",
+                 "real_path": "/etc/shadow", "pattern": "/etc/shadow" } ],
+  "skipped_total": 1,
+  "policy_version": "…" }
+```
+
+`collected` holds at most 256 entries (the per-run file cap), `skipped` at most
+500 (`skipped_total` counts them all), `detail` at most 500 characters. A
+whole-run skip (`host_policy_invalid`, `host_disabled`, `invalid_profile`) has
+`path: ""`. Returns `{ "ok": true, "run_id": "uuid" }`; `404
+collection_profile_not_found` drops the report.
 
 ## HostFacts
 
@@ -262,10 +324,7 @@ Unknown optional fields are omitted, never sent empty.
 
 ## Open server items
 
-1. **`files/prepare` upload URL.** The server will return `upload_url` (the
-   signed Storage URL) from `files/prepare`; the sensor's files client
-   (EAOS-318) will PUT the bytes there.
-2. **Mapping pack queries to `results.check_id`** is defined with EAOS-317.
+1. **Mapping pack queries to `results.check_id`** is defined with EAOS-317.
 
 ## Future: tasks (not in v1)
 

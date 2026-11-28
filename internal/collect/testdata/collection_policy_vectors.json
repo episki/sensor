@@ -1,0 +1,835 @@
+{
+  "$comment": "Golden vectors for host file collection (EAOS-318). The spec is the header of episki core's shared/utils/collectionPolicy.ts; core runs these in tests/unit/collectionPolicy.test.ts and episki/sensor keeps a byte-identical copy at internal/collect/testdata/collection_policy_vectors.json, run by internal/collect. hard_deny and skip_reasons are core's lists, mirrored: change them in core, copy this file over, and make the sensor pass. Paths in expectations are normalised (Windows: forward slashes, upper-case drive).",
+  "version": 1,
+  "limits": {
+    "globstar_max_depth": 8,
+    "max_files_per_run": 256,
+    "max_file_bytes": 1048576,
+    "max_pattern_length": 1024,
+    "max_patterns_per_list": 100
+  },
+  "hard_deny": [
+    "**/.ssh/**",
+    "**/*.pem",
+    "**/*.key",
+    "**/*.p12",
+    "**/*.pfx",
+    "**/*.jks",
+    "**/*.keystore",
+    "**/*.kdbx",
+    "**/*.keytab",
+    "**/id_rsa*",
+    "**/id_dsa*",
+    "**/id_ecdsa*",
+    "**/id_ed25519*",
+    "**/ssh_host_*_key",
+    "**/.env*",
+    "**/.aws/**",
+    "**/.azure/**",
+    "**/.config/gcloud/**",
+    "**/.kube/**",
+    "**/.docker/config.json",
+    "**/.gnupg/**",
+    "**/.password-store/**",
+    "**/.netrc",
+    "**/.git-credentials",
+    "**/.pgpass",
+    "**/.my.cnf",
+    "**/.npmrc",
+    "**/.pypirc",
+    "**/*_history",
+    "/etc/shadow",
+    "/etc/shadow-",
+    "/etc/gshadow",
+    "/etc/gshadow-",
+    "/etc/security/opasswd",
+    "/etc/ssl/private/**",
+    "/etc/pki/tls/private/**",
+    "/run/secrets/**",
+    "/var/run/secrets/**",
+    "/proc/**",
+    "/sys/**",
+    "/dev/**",
+    "**/.mozilla/**",
+    "**/.config/google-chrome/**",
+    "**/.config/chromium/**",
+    "**/.config/microsoft-edge/**",
+    "**/.config/BraveSoftware/**",
+    "**/Library/Application Support/Google/Chrome/**",
+    "**/Library/Application Support/Firefox/**",
+    "**/Library/Application Support/Microsoft Edge/**",
+    "**/Library/Application Support/BraveSoftware/**",
+    "**/Library/Safari/**",
+    "**/Library/Containers/com.apple.Safari/**",
+    "**/Library/Cookies/**",
+    "**/AppData/Local/Google/Chrome/User Data/**",
+    "**/AppData/Local/Microsoft/Edge/User Data/**",
+    "**/AppData/Local/BraveSoftware/**",
+    "**/AppData/Roaming/Mozilla/**",
+    "**/Library/Keychains/**",
+    "/private/var/db/dslocal/**",
+    "/private/etc/master.passwd",
+    "**/Library/Mail/**",
+    "**/Library/Messages/**",
+    "**/Windows/System32/config/**",
+    "**/Windows/repair/**",
+    "**/Windows/NTDS/**",
+    "**/Microsoft/Protect/**",
+    "**/Microsoft/Credentials/**",
+    "**/Microsoft/Vault/**",
+    "**/Microsoft/Crypto/**",
+    "**/NTUSER.DAT*"
+  ],
+  "skip_reasons": [
+    "invalid_path",
+    "host_policy_invalid",
+    "host_disabled",
+    "invalid_profile",
+    "hard_deny",
+    "host_deny",
+    "profile_deny",
+    "not_allowed",
+    "host_not_allowed",
+    "not_regular",
+    "not_text",
+    "too_large",
+    "unreadable",
+    "file_cap",
+    "walk_cap",
+    "upload_failed"
+  ],
+  "patterns": [
+    { "os": "linux", "kind": "allow", "pattern": "/etc/ntp.conf", "error": null },
+    { "os": "linux", "kind": "allow", "pattern": "/etc/*.conf", "error": null },
+    { "os": "linux", "kind": "allow", "pattern": "/etc/ssh/sshd_config.d/*", "error": null },
+    { "os": "linux", "kind": "allow", "pattern": "/etc/ssh/**", "error": null },
+    { "os": "linux", "kind": "allow", "pattern": "/home/*/.bashrc", "error": null },
+    { "os": "linux", "kind": "allow", "pattern": "etc/*.conf", "error": "relative" },
+    { "os": "linux", "kind": "allow", "pattern": "./etc/ntp.conf", "error": "relative" },
+    { "os": "linux", "kind": "allow", "pattern": "*.conf", "error": "relative" },
+    { "os": "linux", "kind": "allow", "pattern": "**/sshd_config", "error": "relative" },
+    { "os": "linux", "kind": "deny", "pattern": "**/sshd_config", "error": null },
+    { "os": "linux", "kind": "deny", "pattern": "*.pem", "error": "relative" },
+    { "os": "linux", "kind": "deny", "pattern": "/etc/secret*.conf", "error": null },
+    { "os": "linux", "kind": "allow", "pattern": "/etc/../shadow", "error": "traversal" },
+    { "os": "linux", "kind": "allow", "pattern": "/etc/./ntp.conf", "error": "traversal" },
+    { "os": "linux", "kind": "deny", "pattern": "**/../x", "error": "traversal" },
+    { "os": "linux", "kind": "allow", "pattern": "/etc//ntp.conf", "error": "empty_segment" },
+    { "os": "linux", "kind": "allow", "pattern": "/etc/", "error": "empty_segment" },
+    { "os": "linux", "kind": "allow", "pattern": "/", "error": "empty_segment" },
+    { "os": "linux", "kind": "allow", "pattern": "/etc/a**b", "error": "globstar_segment" },
+    { "os": "linux", "kind": "deny", "pattern": "**/x**", "error": "globstar_segment" },
+    { "os": "linux", "kind": "allow", "pattern": "/**", "error": "too_broad" },
+    { "os": "linux", "kind": "allow", "pattern": "/*/ntp.conf", "error": "too_broad" },
+    { "os": "linux", "kind": "deny", "pattern": "/*/secrets/**", "error": null },
+    { "os": "linux", "kind": "allow", "pattern": "", "error": "empty" },
+    { "os": "linux", "kind": "allow", "pattern": "/etc/ntp.conf ", "error": "whitespace" },
+    { "os": "linux", "kind": "allow", "pattern": " /etc/ntp.conf", "error": "whitespace" },
+    { "os": "linux", "kind": "allow", "pattern": "/etc/ntp\u0000.conf", "error": "control_char" },
+    { "os": "linux", "kind": "allow", "pattern": "C:\\Windows\\win.ini", "error": "relative" },
+    { "os": "macos", "kind": "allow", "pattern": "/Library/Preferences/com.apple.timed.plist", "error": null },
+    { "os": "macos", "kind": "allow", "pattern": "/Users/*/Library/Preferences/*.plist", "error": null },
+    { "os": "windows", "kind": "allow", "pattern": "C:\\Windows\\System32\\drivers\\etc\\hosts", "error": null },
+    { "os": "windows", "kind": "allow", "pattern": "C:/ProgramData/app/*.ini", "error": null },
+    { "os": "windows", "kind": "allow", "pattern": "c:\\ProgramData\\app\\**", "error": null },
+    { "os": "windows", "kind": "allow", "pattern": "C:\\**", "error": "too_broad" },
+    { "os": "windows", "kind": "allow", "pattern": "C:\\*\\app.ini", "error": "too_broad" },
+    { "os": "windows", "kind": "allow", "pattern": "\\\\fileserver\\share\\app.ini", "error": "unc" },
+    { "os": "windows", "kind": "allow", "pattern": "\\\\?\\C:\\Windows\\win.ini", "error": "unc" },
+    { "os": "windows", "kind": "allow", "pattern": "C:Windows\\win.ini", "error": "relative" },
+    { "os": "windows", "kind": "allow", "pattern": "\\Windows\\win.ini", "error": "relative" },
+    { "os": "windows", "kind": "allow", "pattern": "/etc/hosts", "error": "relative" },
+    { "os": "windows", "kind": "deny", "pattern": "**\\AppData\\**", "error": null },
+    { "os": "windows", "kind": "allow", "pattern": "C:\\Windows\\..\\win.ini", "error": "traversal" }
+  ],
+  "normalize": [
+    { "os": "linux", "path": "/etc/ntp.conf", "normalized": "/etc/ntp.conf" },
+    { "os": "linux", "path": "/etc//ssh/./sshd_config", "normalized": "/etc/ssh/sshd_config" },
+    { "os": "linux", "path": "/etc/ssh/../shadow", "normalized": "/etc/shadow" },
+    { "os": "linux", "path": "/../../etc/shadow", "normalized": "/etc/shadow" },
+    { "os": "linux", "path": "/etc/ssh/", "normalized": "/etc/ssh" },
+    { "os": "linux", "path": "/", "normalized": "/" },
+    { "os": "linux", "path": "etc/passwd", "normalized": null },
+    { "os": "linux", "path": "", "normalized": null },
+    { "os": "linux", "path": "/etc/pass\nwd", "normalized": null },
+    { "os": "linux", "path": "C:\\Windows\\win.ini", "normalized": null },
+    { "os": "macos", "path": "/private/etc/ntp.conf", "normalized": "/private/etc/ntp.conf" },
+    { "os": "windows", "path": "C:\\Windows\\System32\\drivers\\etc\\hosts", "normalized": "C:/Windows/System32/drivers/etc/hosts" },
+    { "os": "windows", "path": "c:/Windows\\System32/drivers\\etc/hosts", "normalized": "C:/Windows/System32/drivers/etc/hosts" },
+    { "os": "windows", "path": "C:\\ProgramData\\..\\..\\Windows\\win.ini", "normalized": "C:/Windows/win.ini" },
+    { "os": "windows", "path": "C:\\", "normalized": "C:/" },
+    { "os": "windows", "path": "\\\\fileserver\\share\\app.ini", "normalized": null },
+    { "os": "windows", "path": "\\\\?\\C:\\Windows\\win.ini", "normalized": null },
+    { "os": "windows", "path": "C:Windows\\win.ini", "normalized": null },
+    { "os": "windows", "path": "/etc/hosts", "normalized": null }
+  ],
+  "decisions": [
+    {
+      "name": "done-when: an allowed config file is collected",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": ["/etc/secret*.conf"] },
+      "host": null,
+      "path": "/etc/ntp.conf",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "/etc/*.conf" }
+    },
+    {
+      "name": "done-when: the profile deny wins over its allow",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": ["/etc/secret*.conf"] },
+      "host": null,
+      "path": "/etc/secret-app.conf",
+      "expect": { "allowed": false, "reason": "profile_deny", "layer": "profile", "pattern": "/etc/secret*.conf" }
+    },
+    {
+      "name": "done-when: /etc/shadow is hard-denied",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": ["/etc/secret*.conf"] },
+      "host": null,
+      "path": "/etc/shadow",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "/etc/shadow" }
+    },
+    {
+      "name": "done-when: a host allow narrows the run to the file it names",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": ["/etc/secret*.conf"] },
+      "host": { "allow": ["/etc/ntp.conf"], "deny": [] },
+      "path": "/etc/ntp.conf",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "/etc/*.conf" }
+    },
+    {
+      "name": "done-when: a file outside the host allow is skipped",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": ["/etc/secret*.conf"] },
+      "host": { "allow": ["/etc/ntp.conf"], "deny": [] },
+      "path": "/etc/chrony.conf",
+      "expect": { "allowed": false, "reason": "host_not_allowed", "layer": "host", "pattern": null }
+    },
+    {
+      "name": "done-when: a symlink to /etc/shadow under an allowed name is skipped",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": ["/etc/secret*.conf"] },
+      "host": null,
+      "path": "/etc/x.conf",
+      "real_path": "/etc/shadow",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "/etc/shadow" }
+    },
+    {
+      "name": "a symlink that leaves the allowlist is not allowed",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": [] },
+      "host": null,
+      "path": "/etc/y.conf",
+      "real_path": "/opt/app/y.conf",
+      "expect": { "allowed": false, "reason": "not_allowed", "layer": "profile", "pattern": null }
+    },
+    {
+      "name": "a symlink that stays inside the allowlist is allowed",
+      "os": "linux",
+      "profile": { "allow": ["/etc/**"], "deny": [] },
+      "host": null,
+      "path": "/etc/z.conf",
+      "real_path": "/etc/real/z.conf",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "/etc/**" }
+    },
+    {
+      "name": "a deny on the path as found wins even when the real path is allowed",
+      "os": "linux",
+      "profile": { "allow": ["/etc/**"], "deny": ["/etc/legacy/**"] },
+      "host": null,
+      "path": "/etc/legacy/app.conf",
+      "real_path": "/etc/app/app.conf",
+      "expect": { "allowed": false, "reason": "profile_deny", "layer": "profile", "pattern": "/etc/legacy/**" }
+    },
+    {
+      "name": "* stays within one directory",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": [] },
+      "host": null,
+      "path": "/etc/ssh/sshd.conf",
+      "expect": { "allowed": false, "reason": "not_allowed", "layer": "profile", "pattern": null }
+    },
+    {
+      "name": "* matches a leading dot",
+      "os": "linux",
+      "profile": { "allow": ["/etc/app/*"], "deny": [] },
+      "host": null,
+      "path": "/etc/app/.settings",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "/etc/app/*" }
+    },
+    {
+      "name": "** spans directories",
+      "os": "linux",
+      "profile": { "allow": ["/etc/ssh/**"], "deny": [] },
+      "host": null,
+      "path": "/etc/ssh/sshd_config.d/10-hardening.conf",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "/etc/ssh/**" }
+    },
+    {
+      "name": "** matches zero directories",
+      "os": "linux",
+      "profile": { "allow": ["/opt/app/**/*.yaml"], "deny": [] },
+      "host": null,
+      "path": "/opt/app/config.yaml",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "/opt/app/**/*.yaml" }
+    },
+    {
+      "name": "an allow ** spans at most globstar_max_depth segments: 8 is allowed",
+      "os": "linux",
+      "profile": { "allow": ["/opt/app/**/*.yaml"], "deny": [] },
+      "host": null,
+      "path": "/opt/app/1/2/3/4/5/6/7/8/config.yaml",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "/opt/app/**/*.yaml" }
+    },
+    {
+      "name": "an allow ** spans at most globstar_max_depth segments: 9 is not",
+      "os": "linux",
+      "profile": { "allow": ["/opt/app/**/*.yaml"], "deny": [] },
+      "host": null,
+      "path": "/opt/app/1/2/3/4/5/6/7/8/9/config.yaml",
+      "expect": { "allowed": false, "reason": "not_allowed", "layer": "profile", "pattern": null }
+    },
+    {
+      "name": "a deny ** has no depth cap",
+      "os": "linux",
+      "profile": { "allow": ["/opt/app/**"], "deny": ["/opt/app/**/private/**"] },
+      "host": null,
+      "path": "/opt/app/1/2/3/4/5/6/7/8/9/10/private/token.txt",
+      "expect": { "allowed": false, "reason": "profile_deny", "layer": "profile", "pattern": "/opt/app/**/private/**" }
+    },
+    {
+      "name": ".. is resolved before matching: into the hard deny",
+      "os": "linux",
+      "profile": { "allow": ["/etc/**"], "deny": [] },
+      "host": null,
+      "path": "/etc/ssh/../shadow",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "/etc/shadow" }
+    },
+    {
+      "name": ".. is resolved before matching: out of the allowlist",
+      "os": "linux",
+      "profile": { "allow": ["/etc/ssh/**"], "deny": [] },
+      "host": null,
+      "path": "/etc/ssh/../passwd",
+      "expect": { "allowed": false, "reason": "not_allowed", "layer": "profile", "pattern": null }
+    },
+    {
+      "name": "a relative path is refused",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": [] },
+      "host": null,
+      "path": "etc/ntp.conf",
+      "expect": { "allowed": false, "reason": "invalid_path", "layer": "path", "pattern": null }
+    },
+    {
+      "name": "a relative real path is refused",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": [] },
+      "host": null,
+      "path": "/etc/ntp.conf",
+      "real_path": "ntp.conf",
+      "expect": { "allowed": false, "reason": "invalid_path", "layer": "path", "pattern": null }
+    },
+    {
+      "name": "the hard deny beats a profile allow naming the file exactly",
+      "os": "linux",
+      "profile": { "allow": ["/etc/shadow"], "deny": [] },
+      "host": null,
+      "path": "/etc/shadow",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "/etc/shadow" }
+    },
+    {
+      "name": "the hard deny beats a broad allow: SSH keys",
+      "os": "linux",
+      "profile": { "allow": ["/home/**"], "deny": [] },
+      "host": null,
+      "path": "/home/alice/.ssh/authorized_keys",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "**/.ssh/**" }
+    },
+    {
+      "name": "the hard deny beats a broad allow: private TLS keys",
+      "os": "linux",
+      "profile": { "allow": ["/etc/ssl/**"], "deny": [] },
+      "host": null,
+      "path": "/etc/ssl/private/server.key",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "**/*.key" }
+    },
+    {
+      "name": "the hard deny beats a broad allow: .env files",
+      "os": "linux",
+      "profile": { "allow": ["/srv/app/*"], "deny": [] },
+      "host": null,
+      "path": "/srv/app/.env.production",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "**/.env*" }
+    },
+    {
+      "name": "the hard deny beats a broad allow: host private keys",
+      "os": "linux",
+      "profile": { "allow": ["/etc/ssh/*"], "deny": [] },
+      "host": null,
+      "path": "/etc/ssh/ssh_host_ed25519_key",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "**/ssh_host_*_key" }
+    },
+    {
+      "name": "the hard deny beats a broad allow: /proc",
+      "os": "linux",
+      "profile": { "allow": ["/proc/**"], "deny": [] },
+      "host": null,
+      "path": "/proc/self/environ",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "/proc/**" }
+    },
+    {
+      "name": "the hard deny ignores case on Linux too",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*"], "deny": [] },
+      "host": null,
+      "path": "/etc/SHADOW",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "/etc/shadow" }
+    },
+    {
+      "name": "the hard deny wins over a host deny that also matches",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*"], "deny": [] },
+      "host": { "allow": null, "deny": ["/etc/shadow"] },
+      "path": "/etc/shadow",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "/etc/shadow" }
+    },
+    {
+      "name": "a host deny is added to the profile",
+      "os": "linux",
+      "profile": { "allow": ["/etc/ssh/*"], "deny": [] },
+      "host": { "deny": ["/etc/ssh/ssh_host_*"] },
+      "path": "/etc/ssh/ssh_host_ed25519_key.pub",
+      "expect": { "allowed": false, "reason": "host_deny", "layer": "host", "pattern": "/etc/ssh/ssh_host_*" }
+    },
+    {
+      "name": "a host deny wins over a host allow that also matches",
+      "os": "linux",
+      "profile": { "allow": ["/etc/**"], "deny": [] },
+      "host": { "allow": ["/etc/**"], "deny": ["/etc/ssh/**"] },
+      "path": "/etc/ssh/sshd_config",
+      "expect": { "allowed": false, "reason": "host_deny", "layer": "host", "pattern": "/etc/ssh/**" }
+    },
+    {
+      "name": "a host deny is reported before a profile deny",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": ["/etc/legacy.conf"] },
+      "host": { "deny": ["/etc/legacy.conf"] },
+      "path": "/etc/legacy.conf",
+      "expect": { "allowed": false, "reason": "host_deny", "layer": "host", "pattern": "/etc/legacy.conf" }
+    },
+    {
+      "name": "a host allow cannot widen the profile",
+      "os": "linux",
+      "profile": { "allow": ["/etc/ntp.conf"], "deny": [] },
+      "host": { "allow": ["/etc/**"], "deny": [] },
+      "path": "/etc/chrony.conf",
+      "expect": { "allowed": false, "reason": "not_allowed", "layer": "profile", "pattern": null }
+    },
+    {
+      "name": "a host allow may name files anywhere",
+      "os": "linux",
+      "profile": { "allow": ["/etc/ssh/**"], "deny": [] },
+      "host": { "allow": ["**/sshd_config"] },
+      "path": "/etc/ssh/sshd_config",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "/etc/ssh/**" }
+    },
+    {
+      "name": "an empty host allow allows nothing",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": [] },
+      "host": { "allow": [], "deny": [] },
+      "path": "/etc/ntp.conf",
+      "expect": { "allowed": false, "reason": "host_not_allowed", "layer": "host", "pattern": null }
+    },
+    {
+      "name": "a host policy that cannot be read collects nothing",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": [] },
+      "host": { "invalid": true },
+      "path": "/etc/ntp.conf",
+      "expect": { "allowed": false, "reason": "host_policy_invalid", "layer": "host", "pattern": null }
+    },
+    {
+      "name": "a host policy with an invalid pattern collects nothing",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": [] },
+      "host": { "deny": ["etc/secret.conf"] },
+      "path": "/etc/ntp.conf",
+      "expect": { "allowed": false, "reason": "host_policy_invalid", "layer": "host", "pattern": null }
+    },
+    {
+      "name": "a host policy can turn collection off",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": [] },
+      "host": { "enabled": false },
+      "path": "/etc/ntp.conf",
+      "expect": { "allowed": false, "reason": "host_disabled", "layer": "host", "pattern": null }
+    },
+    {
+      "name": "a profile with a relative pattern collects nothing",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf", "ntp.conf"], "deny": [] },
+      "host": null,
+      "path": "/etc/ntp.conf",
+      "expect": { "allowed": false, "reason": "invalid_profile", "layer": "profile", "pattern": null }
+    },
+    {
+      "name": "allow is case-sensitive on Linux",
+      "os": "linux",
+      "profile": { "allow": ["/etc/NTP.conf"], "deny": [] },
+      "host": null,
+      "path": "/etc/ntp.conf",
+      "expect": { "allowed": false, "reason": "not_allowed", "layer": "profile", "pattern": null }
+    },
+    {
+      "name": "deny ignores case on Linux",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": ["/etc/SECRET.conf"] },
+      "host": null,
+      "path": "/etc/secret.conf",
+      "expect": { "allowed": false, "reason": "profile_deny", "layer": "profile", "pattern": "/etc/SECRET.conf" }
+    },
+    {
+      "name": "macOS: allow ignores case",
+      "os": "macos",
+      "profile": { "allow": ["/Library/Preferences/com.apple.timed.plist"], "deny": [] },
+      "host": null,
+      "path": "/library/preferences/COM.APPLE.TIMED.plist",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "/Library/Preferences/com.apple.timed.plist" }
+    },
+    {
+      "name": "macOS: /etc resolves into /private/etc and still matches",
+      "os": "macos",
+      "profile": { "allow": ["/etc/ntp.conf"], "deny": [] },
+      "host": null,
+      "path": "/etc/ntp.conf",
+      "real_path": "/private/etc/ntp.conf",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "/etc/ntp.conf" }
+    },
+    {
+      "name": "macOS: the hard deny covers /var as well as /private/var",
+      "os": "macos",
+      "profile": { "allow": ["/var/db/**"], "deny": [] },
+      "host": null,
+      "path": "/var/db/dslocal/nodes/Default/users/alice.plist",
+      "real_path": "/private/var/db/dslocal/nodes/Default/users/alice.plist",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "/private/var/db/dslocal/**" }
+    },
+    {
+      "name": "macOS: keychains are hard-denied",
+      "os": "macos",
+      "profile": { "allow": ["/Users/*/Library/**"], "deny": [] },
+      "host": null,
+      "path": "/Users/alice/Library/Keychains/login.keychain-db",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "**/Library/Keychains/**" }
+    },
+    {
+      "name": "macOS: browser profiles are hard-denied",
+      "os": "macos",
+      "profile": { "allow": ["/Users/*/Library/**"], "deny": [] },
+      "host": null,
+      "path": "/Users/alice/Library/Application Support/Google/Chrome/Default/Cookies",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "**/Library/Application Support/Google/Chrome/**" }
+    },
+    {
+      "name": "Windows: the hosts file is collected",
+      "os": "windows",
+      "profile": { "allow": ["C:\\Windows\\System32\\drivers\\etc\\hosts"], "deny": [] },
+      "host": null,
+      "path": "C:\\Windows\\System32\\drivers\\etc\\hosts",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "C:\\Windows\\System32\\drivers\\etc\\hosts" }
+    },
+    {
+      "name": "Windows: allow ignores case",
+      "os": "windows",
+      "profile": { "allow": ["C:\\Windows\\System32\\drivers\\etc\\hosts"], "deny": [] },
+      "host": null,
+      "path": "c:\\windows\\system32\\DRIVERS\\etc\\HOSTS",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "C:\\Windows\\System32\\drivers\\etc\\hosts" }
+    },
+    {
+      "name": "Windows: forward and back slashes are the same separator",
+      "os": "windows",
+      "profile": { "allow": ["C:/ProgramData/app/*.ini"], "deny": [] },
+      "host": null,
+      "path": "C:\\ProgramData\\app\\settings.ini",
+      "expect": { "allowed": true, "reason": null, "layer": "profile", "pattern": "C:/ProgramData/app/*.ini" }
+    },
+    {
+      "name": "Windows: the SAM hive is hard-denied",
+      "os": "windows",
+      "profile": { "allow": ["C:\\Windows\\System32\\config\\*"], "deny": [] },
+      "host": null,
+      "path": "C:\\Windows\\System32\\config\\SAM",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "**/Windows/System32/config/**" }
+    },
+    {
+      "name": "Windows: .. into the SECURITY hive is hard-denied",
+      "os": "windows",
+      "profile": { "allow": ["C:\\ProgramData\\**"], "deny": [] },
+      "host": null,
+      "path": "C:\\ProgramData\\app\\..\\..\\Windows\\System32\\config\\SECURITY",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "**/Windows/System32/config/**" }
+    },
+    {
+      "name": "Windows: browser profiles are hard-denied",
+      "os": "windows",
+      "profile": { "allow": ["C:\\Users\\*\\AppData\\**"], "deny": [] },
+      "host": null,
+      "path": "C:\\Users\\bob\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Login Data",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "**/AppData/Local/Google/Chrome/User Data/**" }
+    },
+    {
+      "name": "Windows: user registry hives are hard-denied whatever their case",
+      "os": "windows",
+      "profile": { "allow": ["C:\\Users\\*\\*"], "deny": [] },
+      "host": null,
+      "path": "C:\\Users\\bob\\ntuser.dat.LOG1",
+      "expect": { "allowed": false, "reason": "hard_deny", "layer": "hard", "pattern": "**/NTUSER.DAT*" }
+    },
+    {
+      "name": "Windows: another drive is another path",
+      "os": "windows",
+      "profile": { "allow": ["C:\\app\\*.ini"], "deny": [] },
+      "host": null,
+      "path": "D:\\app\\settings.ini",
+      "expect": { "allowed": false, "reason": "not_allowed", "layer": "profile", "pattern": null }
+    },
+    {
+      "name": "Windows: a UNC path is refused",
+      "os": "windows",
+      "profile": { "allow": ["C:\\app\\*.ini"], "deny": [] },
+      "host": null,
+      "path": "\\\\fileserver\\share\\app.ini",
+      "expect": { "allowed": false, "reason": "invalid_path", "layer": "path", "pattern": null }
+    },
+    {
+      "name": "Windows: a relative path is refused",
+      "os": "windows",
+      "profile": { "allow": ["C:\\app\\*.ini"], "deny": [] },
+      "host": null,
+      "path": "app\\settings.ini",
+      "expect": { "allowed": false, "reason": "invalid_path", "layer": "path", "pattern": null }
+    }
+  ],
+  "expansions": [
+    {
+      "name": "done-when: the profile collects ntp.conf and skips the secret file and the shadow symlink",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": ["/etc/secret*.conf"] },
+      "host": null,
+      "entries": [
+        { "path": "/etc/ntp.conf", "type": "file", "size": 120 },
+        { "path": "/etc/chrony.conf", "type": "file", "size": 300 },
+        { "path": "/etc/secret-app.conf", "type": "file", "size": 50 },
+        { "path": "/etc/x.conf", "type": "symlink", "target": "/etc/shadow" },
+        { "path": "/etc/shadow", "type": "file", "size": 900 },
+        { "path": "/etc/passwd", "type": "file", "size": 2000 },
+        { "path": "/etc/ssh", "type": "dir" },
+        { "path": "/etc/ssh/sshd_config", "type": "file", "size": 3000 }
+      ],
+      "expect": {
+        "collected": ["/etc/chrony.conf", "/etc/ntp.conf"],
+        "skipped": [
+          { "path": "/etc/secret-app.conf", "reason": "profile_deny", "pattern": "/etc/secret*.conf" },
+          { "path": "/etc/x.conf", "reason": "hard_deny", "real_path": "/etc/shadow", "pattern": "/etc/shadow" }
+        ]
+      }
+    },
+    {
+      "name": "done-when: a host policy allowing only ntp.conf narrows the run to it",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": ["/etc/secret*.conf"] },
+      "host": { "allow": ["/etc/ntp.conf"], "deny": [] },
+      "entries": [
+        { "path": "/etc/ntp.conf", "type": "file", "size": 120 },
+        { "path": "/etc/chrony.conf", "type": "file", "size": 300 },
+        { "path": "/etc/secret-app.conf", "type": "file", "size": 50 },
+        { "path": "/etc/x.conf", "type": "symlink", "target": "/etc/shadow" },
+        { "path": "/etc/shadow", "type": "file", "size": 900 }
+      ],
+      "expect": {
+        "collected": ["/etc/ntp.conf"],
+        "skipped": [
+          { "path": "/etc/chrony.conf", "reason": "host_not_allowed" },
+          { "path": "/etc/secret-app.conf", "reason": "profile_deny", "pattern": "/etc/secret*.conf" },
+          { "path": "/etc/x.conf", "reason": "hard_deny", "real_path": "/etc/shadow", "pattern": "/etc/shadow" }
+        ]
+      }
+    },
+    {
+      "name": "an allow naming a hard-denied file still skips it",
+      "os": "linux",
+      "profile": { "allow": ["/etc/shadow", "/etc/hostname"], "deny": [] },
+      "host": null,
+      "entries": [
+        { "path": "/etc/shadow", "type": "file", "size": 900 },
+        { "path": "/etc/hostname", "type": "file", "size": 10 }
+      ],
+      "expect": {
+        "collected": ["/etc/hostname"],
+        "skipped": [
+          { "path": "/etc/shadow", "reason": "hard_deny", "pattern": "/etc/shadow" }
+        ]
+      }
+    },
+    {
+      "name": "host deny and hard deny in one directory",
+      "os": "linux",
+      "profile": { "allow": ["/etc/ssh/*"], "deny": [] },
+      "host": { "deny": ["/etc/ssh/ssh_host_*"] },
+      "entries": [
+        { "path": "/etc/ssh/sshd_config", "type": "file", "size": 3000 },
+        { "path": "/etc/ssh/ssh_config", "type": "file", "size": 1500 },
+        { "path": "/etc/ssh/moduli", "type": "file", "size": 500000 },
+        { "path": "/etc/ssh/ssh_host_ed25519_key", "type": "file", "size": 400 },
+        { "path": "/etc/ssh/ssh_host_ed25519_key.pub", "type": "file", "size": 100 },
+        { "path": "/etc/ssh/sshd_config.d", "type": "dir" }
+      ],
+      "expect": {
+        "collected": ["/etc/ssh/moduli", "/etc/ssh/ssh_config", "/etc/ssh/sshd_config"],
+        "skipped": [
+          { "path": "/etc/ssh/ssh_host_ed25519_key", "reason": "hard_deny", "pattern": "**/ssh_host_*_key" },
+          { "path": "/etc/ssh/ssh_host_ed25519_key.pub", "reason": "host_deny", "pattern": "/etc/ssh/ssh_host_*" }
+        ]
+      }
+    },
+    {
+      "name": "the per-run file cap keeps the first files in path order",
+      "os": "linux",
+      "profile": { "allow": ["/etc/app/*.conf"], "deny": [] },
+      "host": null,
+      "limits": { "max_files_per_run": 2 },
+      "entries": [
+        { "path": "/etc/app/d.conf", "type": "file", "size": 1 },
+        { "path": "/etc/app/b.conf", "type": "file", "size": 1 },
+        { "path": "/etc/app/a.conf", "type": "file", "size": 1 },
+        { "path": "/etc/app/c.conf", "type": "file", "size": 1 }
+      ],
+      "expect": {
+        "collected": ["/etc/app/a.conf", "/etc/app/b.conf"],
+        "skipped": [
+          { "path": "/etc/app/c.conf", "reason": "file_cap" },
+          { "path": "/etc/app/d.conf", "reason": "file_cap" }
+        ]
+      }
+    },
+    {
+      "name": "the ** depth cap stops the walk",
+      "os": "linux",
+      "profile": { "allow": ["/srv/**/*.yaml"], "deny": [] },
+      "host": null,
+      "limits": { "globstar_max_depth": 2 },
+      "entries": [
+        { "path": "/srv/a.yaml", "type": "file", "size": 1 },
+        { "path": "/srv/x/b.yaml", "type": "file", "size": 1 },
+        { "path": "/srv/x/y/c.yaml", "type": "file", "size": 1 },
+        { "path": "/srv/x/y/z/d.yaml", "type": "file", "size": 1 }
+      ],
+      "expect": {
+        "collected": ["/srv/a.yaml", "/srv/x/b.yaml", "/srv/x/y/c.yaml"],
+        "skipped": []
+      }
+    },
+    {
+      "name": "size, type and unreadable links",
+      "os": "linux",
+      "profile": { "allow": ["/opt/app/*"], "deny": [] },
+      "host": null,
+      "entries": [
+        { "path": "/opt/app/big.log", "type": "file", "size": 1048577 },
+        { "path": "/opt/app/exact.log", "type": "file", "size": 1048576 },
+        { "path": "/opt/app/fifo", "type": "other" },
+        { "path": "/opt/app/dangling", "type": "symlink", "target": "/opt/app/missing" },
+        { "path": "/opt/app/sub", "type": "dir" },
+        { "path": "/opt/app/sub-link", "type": "symlink", "target": "/opt/app/sub" },
+        { "path": "/opt/app/loop1", "type": "symlink", "target": "/opt/app/loop2" },
+        { "path": "/opt/app/loop2", "type": "symlink", "target": "/opt/app/loop1" },
+        { "path": "/opt/app/ok.conf", "type": "file", "size": 10 }
+      ],
+      "expect": {
+        "collected": ["/opt/app/exact.log", "/opt/app/ok.conf"],
+        "skipped": [
+          { "path": "/opt/app/big.log", "reason": "too_large" },
+          { "path": "/opt/app/dangling", "reason": "unreadable" },
+          { "path": "/opt/app/fifo", "reason": "not_regular" },
+          { "path": "/opt/app/loop1", "reason": "unreadable" },
+          { "path": "/opt/app/loop2", "reason": "unreadable" },
+          { "path": "/opt/app/sub-link", "reason": "not_regular", "real_path": "/opt/app/sub" }
+        ]
+      }
+    },
+    {
+      "name": "macOS: case-insensitive names and the /private alias",
+      "os": "macos",
+      "profile": { "allow": ["/etc/ntp.conf", "/Library/Preferences/com.apple.timed.plist"], "deny": [] },
+      "host": null,
+      "entries": [
+        { "path": "/etc/ntp.conf", "type": "symlink", "target": "/private/etc/ntp.conf" },
+        { "path": "/private/etc/ntp.conf", "type": "file", "size": 80 },
+        { "path": "/Library/Preferences/COM.APPLE.TIMED.plist", "type": "file", "size": 400 }
+      ],
+      "expect": {
+        "collected": ["/Library/Preferences/COM.APPLE.TIMED.plist", "/etc/ntp.conf"],
+        "skipped": []
+      }
+    },
+    {
+      "name": "Windows: hosts and services, never the hives",
+      "os": "windows",
+      "profile": { "allow": ["C:\\Windows\\System32\\drivers\\etc\\*", "C:\\Windows\\System32\\config\\*"], "deny": [] },
+      "host": null,
+      "entries": [
+        { "path": "C:\\Windows\\System32\\drivers\\etc\\hosts", "type": "file", "size": 800 },
+        { "path": "C:\\Windows\\System32\\drivers\\etc\\services", "type": "file", "size": 17000 },
+        { "path": "C:\\Windows\\System32\\config\\SAM", "type": "file", "size": 65536 },
+        { "path": "C:\\Windows\\System32\\config\\RegBack", "type": "dir" }
+      ],
+      "expect": {
+        "collected": ["C:/Windows/System32/drivers/etc/hosts", "C:/Windows/System32/drivers/etc/services"],
+        "skipped": [
+          { "path": "C:/Windows/System32/config/SAM", "reason": "hard_deny", "pattern": "**/Windows/System32/config/**" }
+        ]
+      }
+    },
+    {
+      "name": "a host policy that turns collection off collects nothing",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": [] },
+      "host": { "enabled": false },
+      "entries": [
+        { "path": "/etc/ntp.conf", "type": "file", "size": 120 }
+      ],
+      "expect": {
+        "collected": [],
+        "skipped": [{ "path": "", "reason": "host_disabled" }]
+      }
+    },
+    {
+      "name": "an unreadable host policy collects nothing",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": [] },
+      "host": { "invalid": true },
+      "entries": [
+        { "path": "/etc/ntp.conf", "type": "file", "size": 120 }
+      ],
+      "expect": {
+        "collected": [],
+        "skipped": [{ "path": "", "reason": "host_policy_invalid" }]
+      }
+    },
+    {
+      "name": "a profile with an invalid pattern collects nothing",
+      "os": "linux",
+      "profile": { "allow": ["/etc/*.conf"], "deny": ["secret.conf"] },
+      "host": null,
+      "entries": [
+        { "path": "/etc/ntp.conf", "type": "file", "size": 120 }
+      ],
+      "expect": {
+        "collected": [],
+        "skipped": [{ "path": "", "reason": "invalid_profile" }]
+      }
+    }
+  ]
+}

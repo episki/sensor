@@ -30,6 +30,8 @@ type State struct {
 	NextCheckinAt       time.Time    `json:"next_checkin_at,omitzero"`
 	LastRotatedAt       time.Time    `json:"last_rotated_at,omitzero"`
 	Queries             []QueryState `json:"queries,omitempty"`
+	// Collections is each collection profile's last run.
+	Collections []CollectionState `json:"collections,omitempty"`
 }
 
 // QueryState summarises one scheduled query.

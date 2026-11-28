@@ -3,7 +3,10 @@
 // and secret shapes, the 10-minute previous-secret grace, rotate with a
 // sensor-proposed next_secret (and the no-op retry by the previous secret),
 // the 413 body cap with data.code, 404 for a disabled workspace flag, and the
-// 501 results stub. Nitro's error JSON shape is reproduced.
+// 501 results stub, and file collection (EAOS-318): profiles in /config, the
+// prepare / signed upload / complete pair with unchanged detection per device
+// and path, and /collections run reports. Nitro's error JSON shape is
+// reproduced.
 package fakecore
 
 import (
@@ -66,6 +69,34 @@ type Core struct {
 	// the connection, to exercise a lost response.
 	DropRotateResponse bool
 	seq                int
+
+	// Profiles is served as config.collection_profiles (SetProfiles).
+	Profiles []map[string]any
+	// Held is what the server holds per sensor + path: the SHA-256 of the
+	// bytes on file and the evidence id.
+	Held map[string]HeldFile
+	// Uploads counts PUTs to the fake storage; UploadsWithAuth those that
+	// carried an Authorization header (must stay 0).
+	Uploads, UploadsWithAuth int
+	// Prepares and Completes record each body.
+	Prepares, Completes []map[string]any
+	// Reports records each /collections body.
+	Reports  []map[string]any
+	pending  map[string]*pendingUpload
+	evidence int
+}
+
+// HeldFile is one collected file the fake has on record.
+type HeldFile struct {
+	SHA256     string
+	EvidenceID string
+	Versions   int
+}
+
+type pendingUpload struct {
+	sensorID string
+	data     []byte
+	stored   bool
 }
 
 // NewToken returns a well-formed enrollment token.
@@ -87,6 +118,8 @@ func New(token string) *Core {
 	c := &Core{
 		Tokens:  map[string]int{token: 25},
 		Sensors: map[string]*Sensor{},
+		Held:    map[string]HeldFile{},
+		pending: map[string]*pendingUpload{},
 		MaxBody: 4 * 1024 * 1024,
 		Now:     time.Now,
 	}
@@ -96,6 +129,10 @@ func New(token string) *Core {
 	mux.HandleFunc("POST /api/sensor/v1/checkin", c.checkin)
 	mux.HandleFunc("POST /api/sensor/v1/rotate", c.rotate)
 	mux.HandleFunc("POST /api/sensor/v1/results", c.results)
+	mux.HandleFunc("POST /api/sensor/v1/files/prepare", c.filesPrepare)
+	mux.HandleFunc("PUT /storage/upload/{id}", c.storageUpload)
+	mux.HandleFunc("POST /api/sensor/v1/files/complete", c.filesComplete)
+	mux.HandleFunc("POST /api/sensor/v1/collections", c.collections)
 	c.srv = httptest.NewServer(mux)
 	return c
 }
@@ -286,7 +323,7 @@ func (c *Core) config(w http.ResponseWriter, r *http.Request) {
 		"sensor_id":                s.ID,
 		"checkin_interval_seconds": 900,
 		"osquery":                  map[string]any{"pack": "episki-baseline", "schedule": sched},
-		"collection_profiles":      []any{},
+		"collection_profiles":      profiles(c.Profiles),
 		"policy_version":           "episki-baseline-0123456789abcdef",
 	})
 }
@@ -407,4 +444,198 @@ func (c *Core) results(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail(w, 501, "Posture results are not accepted yet", map[string]any{"code": "sensor_results_not_implemented"})
+}
+
+func profiles(p []map[string]any) []map[string]any {
+	if p == nil {
+		return []map[string]any{}
+	}
+	return p
+}
+
+// SetProfiles replaces the served collection profiles.
+func (c *Core) SetProfiles(p []map[string]any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Profiles = p
+}
+
+// CollectionSnapshot returns copies of what file collection recorded.
+func (c *Core) CollectionSnapshot() (reports, prepares, completes []map[string]any, uploads, uploadsWithAuth int, held map[string]HeldFile) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	held = map[string]HeldFile{}
+	for k, v := range c.Held {
+		held[k] = v
+	}
+	return append([]map[string]any(nil), c.Reports...), append([]map[string]any(nil), c.Prepares...),
+		append([]map[string]any(nil), c.Completes...), c.Uploads, c.UploadsWithAuth, held
+}
+
+var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// profileFor: the profile a collection names, or a 404 written. Caller holds c.mu.
+func (c *Core) profileFor(w http.ResponseWriter, body map[string]any) (map[string]any, string, bool) {
+	coll, _ := body["collection"].(map[string]any)
+	if coll == nil {
+		return nil, "", true
+	}
+	id, _ := coll["profile_id"].(string)
+	path, _ := coll["path"].(string)
+	for _, p := range c.Profiles {
+		if p["id"] == id {
+			if !strings.HasPrefix(path, "/") && !(len(path) > 2 && path[1] == ':') {
+				fail(w, 422, "Path refused", map[string]any{"code": "collection_path_refused", "reason": "invalid_path"})
+				return nil, "", false
+			}
+			return p, path, true
+		}
+	}
+	fail(w, 404, "Collection profile not found", map[string]any{"code": "collection_profile_not_found"})
+	return nil, "", false
+}
+
+func (c *Core) filesPrepare(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, _, okAuth := c.auth(w, r)
+	if !okAuth {
+		return
+	}
+	var body map[string]any
+	if err := readJSON(r, &body); err != nil {
+		fail(w, 400, "Invalid request", nil)
+		return
+	}
+	sum, _ := body["checksum"].(string)
+	size, _ := body["size_bytes"].(float64)
+	if !sha256RE.MatchString(sum) || size < 1 || size > 1024*1024 || body["mime_type"] != "text/plain" {
+		fail(w, 400, "Invalid request", map[string]any{"field": "checksum"})
+		return
+	}
+	c.Prepares = append(c.Prepares, body)
+	profile, path, okP := c.profileFor(w, body)
+	if !okP {
+		return
+	}
+	if profile != nil {
+		if h, held := c.Held[s.ID+"|"+path]; held && h.SHA256 == sum {
+			ok(w, map[string]any{"unchanged": true, "evidence_id": h.EvidenceID})
+			return
+		}
+	}
+	c.seq++
+	id := "bbbbbbbb-0000-4000-8000-" + leftPad(strconv.Itoa(c.seq), 12)
+	c.pending[id] = &pendingUpload{sensorID: s.ID}
+	ok(w, map[string]any{
+		"artifact_id":  id,
+		"storage_path": "ws/sensors/" + s.ID + "/" + id,
+		"upload_url":   c.srv.URL + "/storage/upload/" + id + "?token=signed",
+		"upload_token": "signed",
+		"content_type": "text/plain",
+	})
+}
+
+func (c *Core) storageUpload(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Uploads++
+	if r.Header.Get("Authorization") != "" {
+		c.UploadsWithAuth++
+	}
+	p := c.pending[r.PathValue("id")]
+	if p == nil || p.stored || r.URL.Query().Get("token") != "signed" || r.Header.Get("x-upsert") != "false" {
+		fail(w, 400, "Invalid upload", nil)
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, 1024*1024+1))
+	if err != nil || len(data) > 1024*1024 {
+		fail(w, 413, "Payload too large", nil)
+		return
+	}
+	p.data, p.stored = data, true
+	ok(w, map[string]any{"Key": "evidence/" + r.PathValue("id")})
+}
+
+func (c *Core) filesComplete(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, _, okAuth := c.auth(w, r)
+	if !okAuth {
+		return
+	}
+	var body map[string]any
+	if err := readJSON(r, &body); err != nil {
+		fail(w, 400, "Invalid request", nil)
+		return
+	}
+	c.Completes = append(c.Completes, body)
+	id, _ := body["artifact_id"].(string)
+	p := c.pending[id]
+	if p == nil || p.sensorID != s.ID || !p.stored {
+		fail(w, 409, "The upload did not complete", nil)
+		return
+	}
+	got := digest(string(p.data))
+	if sum, _ := body["checksum"].(string); sum != got {
+		fail(w, 409, "Checksum mismatch", map[string]any{"code": "checksum_mismatch"})
+		return
+	}
+	delete(c.pending, id)
+	profile, path, okP := c.profileFor(w, body)
+	if !okP {
+		return
+	}
+	if profile == nil {
+		c.evidence++
+		ok(w, map[string]any{"ok": true, "artifact_id": id, "evidence_id": "evidence-" + strconv.Itoa(c.evidence)})
+		return
+	}
+	key := s.ID + "|" + path
+	h, held := c.Held[key]
+	outcome := "changed"
+	switch {
+	case !held:
+		c.evidence++
+		h = HeldFile{EvidenceID: "evidence-" + strconv.Itoa(c.evidence)}
+		outcome = "new"
+	case h.SHA256 == got:
+		ok(w, map[string]any{"ok": true, "artifact_id": id, "evidence_id": h.EvidenceID, "outcome": "unchanged", "version": h.Versions})
+		return
+	}
+	h.SHA256 = got
+	h.Versions++
+	c.Held[key] = h
+	ok(w, map[string]any{"ok": true, "artifact_id": id, "evidence_id": h.EvidenceID, "outcome": outcome, "version": h.Versions})
+}
+
+func (c *Core) collections(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, _, okAuth := c.auth(w, r); !okAuth {
+		return
+	}
+	var body map[string]any
+	if err := readJSON(r, &body); err != nil {
+		fail(w, 400, "Invalid request", nil)
+		return
+	}
+	id, _ := body["profile_id"].(string)
+	found := false
+	for _, p := range c.Profiles {
+		found = found || p["id"] == id
+	}
+	if !found {
+		fail(w, 404, "Collection profile not found", map[string]any{"code": "collection_profile_not_found"})
+		return
+	}
+	switch body["host_policy"] {
+	case "none", "applied", "invalid", "disabled":
+	default:
+		fail(w, 400, "Invalid request", map[string]any{"field": "host_policy"})
+		return
+	}
+	c.Reports = append(c.Reports, body)
+	c.seq++
+	ok(w, map[string]any{"ok": true, "run_id": "cccccccc-0000-4000-8000-" + leftPad(strconv.Itoa(c.seq), 12)})
 }

@@ -170,6 +170,90 @@ func (c *Client) Rotate(ctx context.Context, secret, next string) (*RotateRespon
 	return &out, nil
 }
 
+// FilesPrepare is step 1 of a file upload: the server either answers that it
+// already holds these bytes (Unchanged) or where to upload them.
+func (c *Client) FilesPrepare(ctx context.Context, secret string, req FilePrepareRequest) (*FilePrepareResponse, error) {
+	var out FilePrepareResponse
+	if err := c.do(ctx, http.MethodPost, "/files/prepare", secret, req, &out); err != nil {
+		return nil, err
+	}
+	if !out.Unchanged && (out.ArtifactID == "" || out.UploadURL == "") {
+		return nil, errors.New("server returned a prepare response without an artifact id and upload URL")
+	}
+	return &out, nil
+}
+
+// FilesComplete is step 3: the server reads the bytes back, hashes them and
+// records the evidence.
+func (c *Client) FilesComplete(ctx context.Context, secret string, req FileCompleteRequest) (*FileCompleteResponse, error) {
+	var out FileCompleteResponse
+	if err := c.do(ctx, http.MethodPost, "/files/complete", secret, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReportCollection sends what one profile run collected and skipped.
+func (c *Client) ReportCollection(ctx context.Context, secret string, req CollectionReport) (*CollectionReportResponse, error) {
+	var out CollectionReportResponse
+	if err := c.do(ctx, http.MethodPost, "/collections", secret, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ValidateUploadURL checks a signed upload URL from /files/prepare: an
+// absolute https URL (http only to a loopback host when
+// allowInsecureLocalhost), with no credentials in it.
+func ValidateUploadURL(raw string, allowInsecureLocalhost bool) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Opaque != "" {
+		return nil, errors.New("upload URL is not an absolute URL")
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if !allowInsecureLocalhost || !isLoopbackHost(u.Hostname()) {
+			return nil, errors.New("upload URL must use https")
+		}
+	default:
+		return nil, errors.New("upload URL must use https")
+	}
+	return u, nil
+}
+
+// Upload is step 2: PUT the bytes to the signed Storage URL from prepare. That
+// URL is on another origin (episki's storage), so it gets its own request:
+// no Authorization header (the URL's token is the credential), no redirects.
+func (c *Client) Upload(ctx context.Context, uploadURL string, allowInsecureLocalhost bool, body []byte, contentType string) error {
+	u, err := ValidateUploadURL(uploadURL, allowInsecureLocalhost)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("x-upsert", "false")
+	req.Header.Set("User-Agent", version.UserAgent())
+	resp, err := c.http.Do(req)
+	if err != nil {
+		// Never echo the URL: its query string is the upload token.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("upload: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return &APIError{Status: resp.StatusCode, Message: "upload refused by storage"}
+	}
+	return nil
+}
+
 // NewSensorSecret generates a secret in the server's format: "eps_" plus 32
 // random bytes, base64url without padding.
 func NewSensorSecret() (string, error) {
