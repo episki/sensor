@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SKELETON - not built in CI yet (TODO, with code signing in EAOS-321).
+  WiX v4 source for the episki-sensor MSI: installs episki-sensor.exe (and a
+  pinned osqueryi.exe) to Program Files\episki-sensor and registers the
+  service. Until this ships, use install-service.ps1.
+
+  Build (on Windows, WiX v4):  wix build episki-sensor.wxs -arch x64 -d Version=1.2.3 -d BinDir=..\..\dist\episki-sensor_windows_amd64_v1
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="episki sensor" Manufacturer="episki" Version="$(Version)"
+           UpgradeCode="7E3F0B57-5C4B-4C8E-9C61-2D2C8A6B5E14" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer episki sensor is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="episki-sensor">
+        <Component Id="SensorExe" Guid="*">
+          <File Id="EpiskiSensorExe" Source="$(BinDir)\episki-sensor.exe" KeyPath="yes" />
+          <ServiceInstall Id="SensorService" Name="episki-sensor" DisplayName="episki sensor"
+                          Description="Read-only device inventory for episki" Type="ownProcess"
+                          Start="auto" Account="LocalSystem" ErrorControl="normal" Arguments="run" />
+          <ServiceControl Id="SensorServiceControl" Name="episki-sensor" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+        </Component>
+        <!-- TODO: <Component Id="Osqueryi"> with the pinned, checksum-verified osqueryi.exe -->
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentRef Id="SensorExe" />
+    </Feature>
+  </Package>
+</Wix>

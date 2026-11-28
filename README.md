@@ -1,2 +1,172 @@
-# sensor
-episki sensor: open-source endpoint program that reports device posture and inventory to episki (osquery-based, read-only by default)
+# episki sensor
+
+`episki-sensor` is episki's open-source endpoint program. It reports a
+device's **inventory** (hardware identity, OS, network addresses, installed
+software) to your episki workspace, using [osquery](https://osquery.io)
+read-only underneath. It is Apache-2.0 so you can read every line of what you
+install on your fleet.
+
+## The transparency promise
+
+- **Read-only.** The only process the sensor ever starts is `osqueryi`, with a
+  fixed argument list, to run a `SELECT`. It executes no commands, scripts or
+  updates, and opens no listening port.
+- **You can see every query.** `episki-sensor queries` prints the exact pack
+  this host runs, which ones it refused, and the denylist. The pack is
+  documented in [docs/queries.md](docs/queries.md).
+- **The host has a veto.** A compiled-in guard refuses any query that touches
+  file contents, secrets, shell or browser history, process environments, or
+  makes network requests, or that is anything but a single `SELECT`, whatever
+  the server sends ([docs/queries.md](docs/queries.md#the-local-guard-default-deny)).
+- **What it sends** is listed field by field in
+  [docs/protocol.md](docs/protocol.md#hostfacts): host facts and the installed
+  software list, to the one episki origin you enrolled with, over HTTPS.
+- **No remote actions.** Remediation, if it ever ships, will be off by
+  default, approval-gated, signed, and blockable by local policy
+  ([docs/protocol.md](docs/protocol.md#future-tasks-not-in-v1)).
+
+## What it collects
+
+| Data | From | Sent |
+|---|---|---|
+| hostname, hardware UUID, serial, vendor, model | `system_info` | every check-in (15 min) |
+| OS name, version, build | `os_version` | every check-in |
+| IP and MAC addresses (loopback / link-local dropped) | `interface_addresses`, `interface_details` | every check-in |
+| installed software: name, version, publisher, install date | `apps` (macOS), `programs` (Windows), `deb_packages` / `rpm_packages` (Linux) | every 6 h |
+| sensor and osquery versions | the binaries | every check-in |
+
+Posture queries in the pack (disk encryption, screen lock, firewall) run on
+the host, but in v1 only their row counts are kept locally; nothing about them
+is sent until episki accepts posture results.
+
+## Install
+
+Download a release from [Releases](https://github.com/episki/sensor/releases)
+and verify it against `checksums.txt`.
+
+**Linux** (deb/rpm, systemd):
+
+```sh
+sudo apt install ./episki-sensor_<version>_linux_amd64.deb   # or: sudo dnf install ./episki-sensor-<version>.x86_64.rpm
+```
+
+Install osquery from [osquery's repositories](https://osquery.io/downloads)
+for full inventory; without it the sensor reports basic host facts only.
+
+**macOS:** open `episki-sensor_<version>_darwin_universal.pkg`. It installs
+`/opt/episki-sensor/bin/episki-sensor` and a launchd daemon
+(`com.episki.sensor`).
+
+**Windows:** unzip, then from an elevated PowerShell in that folder run
+`windows\install-service.ps1` (an MSI is planned).
+
+**Docker:** `ghcr.io/episki/sensor:<version>` (distroless, non-root). Note it
+reports the container's own facts; for a host's inventory install the package
+on the host.
+
+## Enroll
+
+In episki, open **Assets > Sensors**, create an enrollment token, then on the
+device:
+
+```sh
+echo 'epe_…' > /tmp/token && chmod 600 /tmp/token
+sudo episki-sensor enroll --server https://<your episki origin> --token-file /tmp/token
+rm /tmp/token
+```
+
+(`--token epe_…` also works, but command lines are visible to other users.
+`EPISKI_SENSOR_ENROLL_TOKEN` is the third option.) The service picks the
+credentials up within a minute.
+
+```sh
+sudo episki-sensor status     # enrollment, last check-in, osquery, errors
+sudo episki-sensor queries    # the exact queries in use, and the denylist
+episki-sensor version
+```
+
+## Uninstall
+
+```sh
+sudo episki-sensor uninstall-credentials   # deletes this sensor's secret
+```
+
+then remove the package (Linux: `apt purge episki-sensor` / `dnf remove
+episki-sensor`; macOS: `sudo sh macos/uninstall.sh` from the release archive;
+Windows: `windows\uninstall-service.ps1`) and revoke the sensor in episki
+under **Assets > Sensors**.
+
+## Configuration
+
+Optional JSON file (unknown keys are rejected). Because it can name the
+osqueryi binary and the state directory, the sensor refuses to start with a
+config file that someone other than an administrator could have written: on
+Linux and macOS the file and every directory above it must be owned by root
+(or the sensor's user) and not be group- or world-writable; on Windows it
+must be owned by SYSTEM or Administrators, writable by no one else, and not
+a symlink or junction.
+
+| OS | Path |
+|---|---|
+| Linux | `/etc/episki-sensor/config.json` |
+| macOS | `/Library/Application Support/episki-sensor/config.json` |
+| Windows | `%ProgramData%\episki-sensor\config.json` |
+
+```json
+{
+  "server": "https://app.example.com",
+  "log_level": "info",
+  "log_format": "json",
+  "osqueryi_path": "/usr/bin/osqueryi",
+  "checkin_interval_seconds": 3600,
+  "rotate_interval_hours": 24,
+  "query_timeout_seconds": 60,
+  "state_dir": "/var/lib/episki-sensor"
+}
+```
+
+Each key has an environment override: `EPISKI_SENSOR_SERVER`,
+`EPISKI_SENSOR_LOG_LEVEL`, `EPISKI_SENSOR_LOG_FORMAT`, `EPISKI_SENSOR_OSQUERYI`,
+`EPISKI_SENSOR_CHECKIN_INTERVAL`, `EPISKI_SENSOR_ROTATE_INTERVAL_HOURS`,
+`EPISKI_SENSOR_QUERY_TIMEOUT`, `EPISKI_SENSOR_STATE_DIR`, plus
+`EPISKI_SENSOR_CONFIG` for the file itself.
+
+`checkin_interval_seconds` can only **lengthen** the server's interval (for
+metered links); a value shorter than the server's is ignored. Nothing in the
+local config can add queries or relax the guard.
+
+## Security model
+
+- The sensor authenticates with a per-device secret (`eps_…`) issued at
+  enrollment and rotated every 24 hours; the server stores only its hash.
+  The sensor generates each replacement itself and saves it before asking the
+  server to switch, so a rotation interrupted at any point (lost response,
+  crash, restart) is finished on the next cycle instead of locking it out.
+  Revoking the sensor in episki stops it at the next check-in.
+- Credentials are stored per OS as described in
+  [docs/protocol.md](docs/protocol.md#credential-storage): a root-only `0600`
+  file on Linux and macOS, a SYSTEM/Administrators-only, DPAPI-encrypted file
+  on Windows. macOS Keychain was considered: a launchd daemon has no login
+  keychain, and the System keychain needs cgo or shelling out to
+  `/usr/bin/security`, both of which v1 avoids.
+- Logs never contain secrets or tokens (`eps_…` / `epe_…` are redacted).
+- Offline or failing, the sensor backs off with jitter and keeps running; it
+  never crash-loops.
+
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## Building
+
+Go 1.25+:
+
+```sh
+make test     # go vet, staticcheck, go test -race
+make build    # ./bin/episki-sensor
+make cross    # linux/darwin/windows × amd64/arm64
+```
+
+Packaging status per platform: [docs/packaging.md](docs/packaging.md).
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE).
