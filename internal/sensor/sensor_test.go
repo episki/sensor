@@ -81,6 +81,7 @@ func (f *fakeRunner) ranAny(sub string) bool {
 }
 
 type harness struct {
+	token  string
 	core   *fakecore.Core
 	store  *creds.MemoryStore
 	runner *fakeRunner
@@ -98,7 +99,7 @@ func newHarness(t *testing.T) *harness {
 func newHarnessWithStore(t *testing.T, store creds.Store) *harness {
 	t.Helper()
 	token := fakecore.NewToken()
-	h := &harness{core: fakecore.New(token), store: creds.NewMemoryStore(), runner: &fakeRunner{}, now: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
+	h := &harness{token: token, core: fakecore.New(token), store: creds.NewMemoryStore(), runner: &fakeRunner{}, now: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
 	t.Cleanup(h.core.Close)
 	if store == nil {
 		store = h.store
@@ -479,5 +480,142 @@ func TestBackoffJitterBounds(t *testing.T) {
 	b.Reset()
 	if b.Failures() != 0 {
 		t.Fatal("reset")
+	}
+}
+
+// A software query the local guard refuses leaves the inventory incomplete,
+// so no list is sent: the other queries' rows would replace the full set.
+func TestRefusedSoftwareQueryBlocksTheSnapshot(t *testing.T) {
+	h := newHarness(t)
+	s := New(h.deps)
+	ctx := context.Background()
+	if err := s.ensureCreds(); err != nil {
+		t.Fatal(err)
+	}
+	s.detectOsquery(ctx)
+	schedule := func(programs string) *protocol.Config {
+		cfg := &protocol.Config{}
+		cfg.Osquery.Schedule = []protocol.ScheduledQuery{
+			{Name: hostfacts.QApps, Query: "SELECT * FROM apps;", Interval: 60, Platform: "all"},
+			{Name: hostfacts.QPrograms, Query: programs, Interval: 60, Platform: "all"},
+		}
+		return cfg
+	}
+
+	s.cfg = schedule("SELECT * FROM programs;")
+	s.runDueQueries(ctx)
+	if !s.softwareReady() {
+		t.Fatal("control: both queries ran, software should be ready")
+	}
+
+	s = New(h.deps)
+	_ = s.ensureCreds()
+	s.detectOsquery(ctx)
+	s.cfg = schedule("SELECT * FROM ('file')")
+	s.runDueQueries(ctx)
+	if s.queryState[hostfacts.QPrograms].Refused == "" {
+		t.Fatal("the programs query should have been refused")
+	}
+	if _, ok := s.results[hostfacts.QApps]; !ok {
+		t.Fatal("the allowed apps query should still have run")
+	}
+	if s.softwareReady() {
+		t.Fatal("software reported ready with an applicable query refused")
+	}
+}
+
+func TestDeletedCredentialsStopTheSensor(t *testing.T) {
+	h := newHarness(t)
+	s := New(h.deps)
+	ctx := context.Background()
+	s.Cycle(ctx)
+	if n := len(h.core.Snapshot()); n != 1 {
+		t.Fatalf("check-ins = %d", n)
+	}
+	// uninstall-credentials while the service runs; a rotation is also due.
+	if err := h.store.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	h.deps.Config.RotateIntervalHours = 1
+	h.now = h.now.Add(2 * time.Hour)
+	if w := s.Cycle(ctx); w != notEnrolledWait {
+		t.Fatalf("wait = %v, want %v", w, notEnrolledWait)
+	}
+	if n := len(h.core.Snapshot()); n != 1 {
+		t.Fatalf("checked in after its credentials were deleted: %d check-ins", n)
+	}
+	if rotations, _ := h.core.Counts(); rotations != 0 {
+		t.Fatal("rotated after its credentials were deleted")
+	}
+	if _, err := h.store.Load(); !errors.Is(err, creds.ErrNotEnrolled) {
+		t.Fatalf("deleted credentials were recreated: %v", err)
+	}
+	if s.creds != nil || s.cfg != nil || len(s.results) != 0 || len(s.queryState) != 0 {
+		t.Fatal("identity-derived state kept after deletion")
+	}
+}
+
+func TestReplacedCredentialsAreAdopted(t *testing.T) {
+	h := newHarness(t)
+	s := New(h.deps)
+	ctx := context.Background()
+	s.Cycle(ctx)
+	old, _ := h.store.Load()
+	// enroll --force while the service runs.
+	fresh, err := Enroll(ctx, EnrollOptions{Server: h.core.URL(), Token: h.token, AllowInsecureLocalhost: true, Force: true}, h.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.SensorID == old.SensorID {
+		t.Fatal("re-enrollment kept the sensor id")
+	}
+	h.now = h.now.Add(15 * time.Minute)
+	s.Cycle(ctx)
+	got := h.core.Snapshot()
+	if len(got) != 2 || got[1].SensorID != fresh.SensorID {
+		t.Fatalf("second check-in should come from the new identity: %+v", got)
+	}
+	if !got[1].HasSoftware {
+		t.Fatal("the new identity's first check-in should carry a full snapshot")
+	}
+	if s.state.SensorID != fresh.SensorID {
+		t.Fatalf("state sensor id = %q", s.state.SensorID)
+	}
+}
+
+// failingLoadStore refuses Load on demand, as a store does for a corrupt or
+// wrongly-owned file.
+type failingLoadStore struct {
+	*creds.MemoryStore
+	failLoad error
+}
+
+func (f *failingLoadStore) Load() (*creds.Credentials, error) {
+	if f.failLoad != nil {
+		return nil, f.failLoad
+	}
+	return f.MemoryStore.Load()
+}
+
+func TestUnreadableCredentialsPauseTheCycleButKeepTheIdentity(t *testing.T) {
+	store := &failingLoadStore{MemoryStore: creds.NewMemoryStore()}
+	h := newHarnessWithStore(t, store)
+	s := New(h.deps)
+	ctx := context.Background()
+	s.Cycle(ctx)
+	store.failLoad = errors.New("refusing credentials file: mode 644 is readable by others")
+	h.now = h.now.Add(15 * time.Minute)
+	s.Cycle(ctx)
+	if n := len(h.core.Snapshot()); n != 1 {
+		t.Fatalf("checked in with unreadable credentials: %d check-ins", n)
+	}
+	if s.creds == nil || !strings.Contains(s.state.LastError, "re-reading stored credentials") {
+		t.Fatalf("identity dropped or error not recorded: %q", s.state.LastError)
+	}
+	store.failLoad = nil
+	h.now = h.now.Add(time.Minute)
+	s.Cycle(ctx)
+	if n := len(h.core.Snapshot()); n != 2 {
+		t.Fatalf("did not resume once the credentials were readable: %d check-ins", n)
 	}
 }
