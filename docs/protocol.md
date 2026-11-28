@@ -23,7 +23,7 @@ double of the server side.
 | Credential | Shape | Issued by | Used for |
 |---|---|---|---|
 | Enrollment token | `epe_` + 43 base64url chars | an episki admin (Assets > Sensors) | `POST /enroll` body only |
-| Sensor secret | `eps_` + 43 base64url chars | the server, once, in `/enroll` and `/rotate` responses | `Authorization: Bearer eps_…` on every other route |
+| Sensor secret | `eps_` + 43 base64url chars | the server, once, in the `/enroll` response; afterwards the sensor generates each replacement itself (`/rotate` `next_secret`) | `Authorization: Bearer eps_…` on every other route |
 
 The server stores only the SHA-256 of each. The sensor never logs either; any
 `eps_…` / `epe_…` string in a log line or error is replaced with
@@ -31,7 +31,8 @@ The server stores only the SHA-256 of each. The sensor never logs either; any
 
 **Rotation grace.** After `POST /rotate`, the secret that authenticated the
 rotation becomes the *previous* secret and keeps authenticating every route
-except `/rotate` for 10 minutes. Only the *current* secret may rotate.
+for 10 minutes. Only the *current* secret may change the secret; the previous
+one may only confirm, without a change, the rotation that replaced it.
 
 ## Errors
 
@@ -47,9 +48,9 @@ The sensor branches on the HTTP status and, where present, `data.code`:
 | Status | `data.code` | Meaning | Sensor behaviour |
 |---|---|---|---|
 | 400 | – (`data.field` names the field) | body failed validation | log, wait a normal interval (no hammering) |
-| 401 | – | missing, malformed, unknown, revoked or expired credential; token unknown/expired/revoked/used up. Deliberately the same for every cause. | try the previous secret if inside its grace window; else mark "credentials rejected", log "re-enroll", retry hourly, reload credentials from disk each time |
+| 401 | – | missing, malformed, unknown, revoked or expired credential; token unknown/expired/revoked/used up. Deliberately the same for every cause. | try the pending secret (an unfinished rotation), then the previous one if inside its grace window; else mark "credentials rejected", log "re-enroll", retry hourly, reload credentials from disk each time |
 | 404 | – | route absent, **or** the `asset-inventory` feature is off for this sensor's workspace | log, retry hourly |
-| 409 | `sensor_rotate_requires_current_secret` | `/rotate` with the previous secret, or a concurrent rotation won | log; do not retry rotation for an hour |
+| 409 | `sensor_rotate_requires_current_secret` | `/rotate` authenticated by the previous secret naming a `next_secret` that is not the current one, or a concurrent rotation won | discard the pending secret, log, retry rotation in an hour |
 | 413 | `sensor_payload_too_large` | check-in body over 4 MiB | resend this check-in **without** `software` (heartbeat); try the snapshot again when the software queries next run |
 | 429 | – | enroll rate limit (20/min per IP) | enroll retries with backoff |
 | 501 | `sensor_results_not_implemented` | `/results` until EAOS-317 | the sensor does not call `/results` in v1 |
@@ -152,23 +153,60 @@ a local `checkin_interval_seconds` may lengthen but never shorten it).
 
 ### `POST /api/sensor/v1/rotate`
 
-Body `{}`. Must be authenticated with the **current** secret.
-
 ```json
-{ "secret": "eps_…", "rotated_at": "RFC 3339",
-  "previous_valid_until": "RFC 3339 (rotated_at + 10 min)" }
+{ "next_secret": "eps_…" }
 ```
 
-Sensor procedure (default every 7 days, `rotate_interval_hours`):
+`next_secret` is optional on the server; this sensor always sends it. It is a
+secret the sensor generated (`eps_` + base64url of 32 random bytes, no
+padding) and **saved before calling**. It must differ from the current secret
+(else 400).
 
-1. Call `/rotate` with the current secret.
-2. Store `{secret: new, previous_secret: old, previous_valid_until}`
-   atomically (temp file, fsync, rename).
-3. Use the new secret for the next request. On its first success, drop the
-   previous secret and store again. If the new secret is rejected but the
-   previous one still works, revert to the previous one.
-4. If storing fails, keep the new secret in memory, keep working, and retry
-   the store every cycle.
+Response `200`:
+
+```json
+{ "rotated_at": "RFC 3339", "previous_valid_until": "RFC 3339 (rotated_at + 10 min)" }
+```
+
+No `secret` is returned when the sensor proposed one (the server returns
+`secret` only when it minted the replacement itself, i.e. when `next_secret`
+was omitted; if a server ever does return one, the sensor adopts it).
+
+Authentication and outcomes:
+
+| Authenticated by | `next_secret` | Result |
+|---|---|---|
+| current secret | new value | rotates: `next_secret` becomes current, the presenting secret previous (10-minute grace) |
+| current secret | equal to the current secret | 400 |
+| previous secret, inside its grace window | equal to the server's current secret | 200 with the original `rotated_at`, nothing changes (a retry after a lost response) |
+| previous secret, inside its grace window | anything else | 409 `sensor_rotate_requires_current_secret` |
+| previous secret past its grace window, revoked, unknown | – | 401 |
+
+Sensor procedure (every 24 hours by default, `rotate_interval_hours`):
+
+1. Generate the next secret and store it as `pending_secret` in the
+   credentials file (atomically: temp file, fsync, rename; DPAPI on Windows).
+   If that save fails, do not call `/rotate`.
+2. Call `/rotate` with `{ "next_secret": pending }`, authenticated by the
+   current secret.
+3. On success, promote: pending becomes current, the old current becomes
+   `previous_secret` (with `previous_valid_until`), pending is cleared, and
+   the file is saved. On the first request the new secret authenticates, the
+   previous secret is dropped.
+4. On a lost response or timeout, keep pending and retry `/rotate` on the
+   next cycle with the same `next_secret`, authenticated by the old secret.
+   Inside the grace window the server confirms without a change; the sensor
+   then promotes as in step 3.
+5. On any route, a 401 with the current secret while a pending secret exists
+   makes the sensor try the pending secret; if it works, it is promoted. This
+   covers a lost response whose grace window ran out before the retry, and a
+   process that restarted in between (pending is on disk).
+6. If storing a promotion fails, the sensor keeps the new secret in memory,
+   keeps working, and retries the store every cycle.
+
+Because every secret the server might consider current is on disk before the
+server hears of it, no interruption leaves the sensor without a working
+secret.
 
 ### `POST /api/sensor/v1/results` (not used in v1)
 
@@ -192,8 +230,8 @@ name, mime_type, checksum, description?}` → `{ok, artifact_id, evidence_id}`.
 
 v1 ships **no client for these routes**: nothing schedules a collection
 (`collection_profiles` is always empty), so the code would be dead, and
-`prepare` does not yet return a URL the sensor can upload to (see *Known
-server issues*). File collection arrives with EAOS-318, behind a compiled-in
+`prepare` does not return its `upload_url` yet (see *Open server items*).
+File collection arrives with EAOS-318, behind a compiled-in
 allowlist.
 
 ## HostFacts
@@ -222,22 +260,12 @@ Unknown optional fields are omitted, never sent empty.
 
 `EPISKI_SENSOR_STATE_DIR` moves all of it.
 
-## Known server issues (episki/core #1066)
+## Open server items
 
-1. **A lost `/rotate` response locks the sensor out.** The server mints the
-   new secret and returns it once. If the response is lost after the server
-   committed, the sensor still holds only the old secret, which is now the
-   *previous* one: `/rotate` with it answers 409, and it stops authenticating
-   10 minutes later, so the sensor needs re-enrollment. Suggested fix: let the
-   sensor propose the next secret (`{ "next_secret_hash": "<sha256>" }`, the
-   sensor persists the plaintext as *pending* before calling), making a retry
-   with either secret safe. The sensor rotates rarely (7 days) to keep this
-   rare until then.
-2. **`files/prepare` returns no upload URL.** It returns `upload_token` and
-   `storage_path` but not `signedUrl`, and the sensor does not (and should
-   not) know the Storage origin. Return the signed upload URL.
-3. **No mapping from pack queries to `results.check_id`.** Defined with
-   EAOS-317.
+1. **`files/prepare` upload URL.** The server will return `upload_url` (the
+   signed Storage URL) from `files/prepare`; the sensor's files client
+   (EAOS-318) will PUT the bytes there.
+2. **Mapping pack queries to `results.check_id`** is defined with EAOS-317.
 
 ## Future: tasks (not in v1)
 

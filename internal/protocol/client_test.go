@@ -118,13 +118,21 @@ func TestFullFlowAgainstFakeCore(t *testing.T) {
 		t.Fatalf("400 err = %v", err)
 	}
 
-	// Rotate: new secret works, old one works within grace but cannot rotate.
-	rot, err := c.Rotate(ctx, secret)
+	// Rotate to a sensor-proposed secret: the server returns no secret, and
+	// the client reports the proposed one as current.
+	next, err := protocol.NewSensorSecret()
+	if err != nil || !protocol.IsSensorSecret(next) {
+		t.Fatalf("NewSensorSecret = %q, %v", next, err)
+	}
+	if _, err := c.Rotate(ctx, secret, secret); err == nil {
+		t.Fatal("rotating to the current secret was accepted")
+	}
+	rot, err := c.Rotate(ctx, secret, next)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rot.Secret == secret {
-		t.Fatal("rotation returned the same secret")
+	if rot.Secret != next || !core.SecretIs(enr.SensorID, next) {
+		t.Fatal("proposed secret not adopted")
 	}
 	if _, err := c.Config(ctx, rot.Secret); err != nil {
 		t.Fatalf("new secret rejected: %v", err)
@@ -132,8 +140,17 @@ func TestFullFlowAgainstFakeCore(t *testing.T) {
 	if _, err := c.Config(ctx, secret); err != nil {
 		t.Fatalf("old secret rejected inside grace: %v", err)
 	}
-	if _, err := c.Rotate(ctx, secret); !protocol.IsRotateRequiresCurrent(err) {
-		t.Fatalf("rotate with previous err = %v", err)
+	// A retry by the previous secret naming the same next_secret is a no-op
+	// success (the lost-response case); naming anything else is a 409.
+	if again, err := c.Rotate(ctx, secret, next); err != nil || again.Secret != next || core.Rotations != 1 || core.Confirmations != 1 {
+		t.Fatalf("retry: %+v %v rotations=%d", again, err, core.Rotations)
+	}
+	other, _ := protocol.NewSensorSecret()
+	if _, err := c.Rotate(ctx, secret, other); !protocol.IsRotateRequiresCurrent(err) {
+		t.Fatalf("rotate with previous to a new secret err = %v", err)
+	}
+	if !core.SecretIs(enr.SensorID, next) {
+		t.Fatal("previous secret changed the current one")
 	}
 	// Past the grace window the old secret is dead.
 	core.Now = func() time.Time { return time.Now().Add(fakecore.Grace + time.Minute) }

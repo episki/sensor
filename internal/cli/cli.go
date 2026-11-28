@@ -307,6 +307,9 @@ func cmdStatus(args []string, env Env) error {
 		if !c.RotatedAt.IsZero() {
 			out["rotated_at"] = c.RotatedAt
 		}
+		if c.PendingSecret != "" {
+			out["rotation_pending_since"] = c.PendingSince
+		}
 	case errors.Is(cerr, creds.ErrNotEnrolled):
 		out["enrolled"] = false
 	default:
@@ -322,7 +325,7 @@ func cmdStatus(args []string, env Env) error {
 		return enc.Encode(out)
 	}
 	tw := tabwriter.NewWriter(env.Stdout, 0, 2, 2, ' ', 0)
-	keys := []string{"version", "enrolled", "server", "sensor_id", "secret", "enrolled_at", "rotated_at", "credentials", "credentials_error", "osqueryi"}
+	keys := []string{"version", "enrolled", "server", "sensor_id", "secret", "enrolled_at", "rotated_at", "rotation_pending_since", "credentials", "credentials_error", "osqueryi"}
 	for _, k := range keys {
 		if v, ok := out[k]; ok && v != "" {
 			fmt.Fprintf(tw, "%s:\t%v\n", k, v)

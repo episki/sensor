@@ -1,8 +1,9 @@
 // Package fakecore is an in-process stand-in for episki's sensor API, used by
 // tests. It mirrors the server's behaviour that the sensor depends on: token
-// and secret shapes, the 10-minute previous-secret grace, rotate-with-current
-// only, the 413 body cap with data.code, 404 for a disabled workspace flag,
-// and the 501 results stub. Nitro's error JSON shape is reproduced.
+// and secret shapes, the 10-minute previous-secret grace, rotate with a
+// sensor-proposed next_secret (and the no-op retry by the previous secret),
+// the 413 body cap with data.code, 404 for a disabled workspace flag, and the
+// 501 results stub. Nitro's error JSON shape is reproduced.
 package fakecore
 
 import (
@@ -59,6 +60,8 @@ type Core struct {
 	FlagOff     bool
 	Now         func() time.Time
 	Rotations   int
+	// Confirmations counts rotate retries that changed nothing.
+	Confirmations int
 	// DropRotateResponse makes /rotate commit the new secret and then fail
 	// the connection, to exercise a lost response.
 	DropRotateResponse bool
@@ -102,6 +105,27 @@ func (c *Core) URL() string { return c.srv.URL }
 
 // Close stops the server.
 func (c *Core) Close() { c.srv.Close() }
+
+// SetNow replaces the clock the grace window is judged by.
+func (c *Core) SetNow(now func() time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Now = now
+}
+
+// SetDropRotateResponse toggles losing /rotate responses after the commit.
+func (c *Core) SetDropRotateResponse(drop bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.DropRotateResponse = drop
+}
+
+// Counts returns the rotation and no-op confirmation counters.
+func (c *Core) Counts() (rotations, confirmations int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Rotations, c.Confirmations
+}
 
 // Revoke revokes a sensor, as an admin would.
 func (c *Core) Revoke(id string) {
@@ -305,13 +329,51 @@ func (c *Core) rotate(w http.ResponseWriter, r *http.Request) {
 	if !okAuth {
 		return
 	}
-	if matched != "current" {
+	// Body is optional: { next_secret? } (rotateBodySchema).
+	var body struct {
+		NextSecret *string `json:"next_secret"`
+	}
+	if raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16)); len(strings.TrimSpace(string(raw))) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			fail(w, 400, "Invalid request", nil)
+			return
+		}
+	}
+	proposed := ""
+	if body.NextSecret != nil {
+		if !secretRE.MatchString(*body.NextSecret) {
+			fail(w, 400, "Invalid secret", map[string]any{"field": "next_secret"})
+			return
+		}
+		proposed = *body.NextSecret
+	}
+	requiresCurrent := func() {
 		fail(w, 409, "Rotate with the current secret", map[string]any{"code": "sensor_rotate_requires_current_secret"})
+	}
+	if matched == "previous" {
+		// A retry of a rotation whose response was lost: nothing changes.
+		if proposed != "" && digest(proposed) == s.SecretHash {
+			c.Confirmations++
+			ok(w, map[string]any{
+				"rotated_at":           s.RotatedAt.UTC().Format(time.RFC3339Nano),
+				"previous_valid_until": s.RotatedAt.Add(Grace).UTC().Format(time.RFC3339Nano),
+			})
+			return
+		}
+		requiresCurrent()
 		return
 	}
-	next := "eps_" + randBody()
+	presented := s.SecretHash
+	if proposed != "" && digest(proposed) == presented {
+		fail(w, 400, "next_secret must differ from the current secret", nil)
+		return
+	}
+	next, minted := proposed, false
+	if next == "" {
+		next, minted = "eps_"+randBody(), true
+	}
 	now := c.Now()
-	s.PreviousHash, s.SecretHash, s.RotatedAt = s.SecretHash, digest(next), now
+	s.PreviousHash, s.SecretHash, s.RotatedAt = presented, digest(next), now
 	c.Rotations++
 	if c.DropRotateResponse {
 		if hj, okH := w.(http.Hijacker); okH {
@@ -320,11 +382,22 @@ func (c *Core) rotate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ok(w, map[string]any{
-		"secret":               next,
+	resp := map[string]any{
 		"rotated_at":           now.UTC().Format(time.RFC3339Nano),
 		"previous_valid_until": now.Add(Grace).UTC().Format(time.RFC3339Nano),
-	})
+	}
+	if minted {
+		resp["secret"] = next
+	}
+	ok(w, resp)
+}
+
+// SecretIs reports whether plaintext is the sensor's current secret.
+func (c *Core) SecretIs(id, plaintext string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.Sensors[id]
+	return s != nil && s.SecretHash == digest(plaintext)
 }
 
 func (c *Core) results(w http.ResponseWriter, r *http.Request) {

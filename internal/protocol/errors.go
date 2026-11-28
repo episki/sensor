@@ -92,7 +92,8 @@ func IsNotFound(err error) bool {
 	return ok && e.Status == http.StatusNotFound
 }
 
-// IsRotateRequiresCurrent: rotate was attempted with the previous secret.
+// IsRotateRequiresCurrent: rotate was authenticated by the previous secret and
+// did not name the secret that is now current (or a concurrent rotation won).
 func IsRotateRequiresCurrent(err error) bool {
 	e, ok := asAPIError(err)
 	return ok && e.Status == http.StatusConflict

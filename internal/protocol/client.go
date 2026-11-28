@@ -3,7 +3,9 @@ package protocol
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -144,16 +146,38 @@ func (c *Client) Checkin(ctx context.Context, secret string, req CheckinRequest)
 	return &out, nil
 }
 
-// Rotate mints a new secret. Only the current secret may rotate.
-func (c *Client) Rotate(ctx context.Context, secret string) (*RotateResponse, error) {
+// Rotate replaces the sensor's secret with next, which the caller generated
+// (NewSensorSecret) and saved before calling. It may be authenticated by the
+// current secret, or — to confirm a rotation whose response was lost — by the
+// previous secret inside its grace window with the same next.
+//
+// The returned Secret is the secret now current on the server: next, unless
+// the server ignored next_secret and minted its own.
+func (c *Client) Rotate(ctx context.Context, secret, next string) (*RotateResponse, error) {
+	if !IsSensorSecret(next) {
+		return nil, errors.New("next secret has the wrong shape")
+	}
 	var out RotateResponse
-	if err := c.do(ctx, http.MethodPost, "/rotate", secret, struct{}{}, &out); err != nil {
+	if err := c.do(ctx, http.MethodPost, "/rotate", secret, RotateRequest{NextSecret: next}, &out); err != nil {
 		return nil, err
 	}
-	if !IsSensorSecret(out.Secret) {
-		return nil, errors.New("server returned a rotation response without a valid secret")
+	switch {
+	case out.Secret == "":
+		out.Secret = next
+	case !IsSensorSecret(out.Secret):
+		return nil, errors.New("server returned a rotation response with an invalid secret")
 	}
 	return &out, nil
+}
+
+// NewSensorSecret generates a secret in the server's format: "eps_" plus 32
+// random bytes, base64url without padding.
+func NewSensorSecret() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "eps_" + base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 func (c *Client) do(ctx context.Context, method, path, secret string, in, out any) error {

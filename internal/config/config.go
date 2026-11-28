@@ -29,7 +29,7 @@ type Config struct {
 	// CheckinIntervalSeconds may LENGTHEN the server's check-in interval (for
 	// metered links), never shorten it: a value below the server's is ignored.
 	CheckinIntervalSeconds int `json:"checkin_interval_seconds,omitempty"`
-	// RotateIntervalHours is how often the secret is rotated (default 168, min 1).
+	// RotateIntervalHours is how often the secret is rotated (default 24, min 1).
 	RotateIntervalHours int `json:"rotate_interval_hours,omitempty"`
 	// QueryTimeoutSeconds bounds one osqueryi run (default 60).
 	QueryTimeoutSeconds int `json:"query_timeout_seconds,omitempty"`
@@ -39,7 +39,7 @@ type Config struct {
 
 // Defaults.
 const (
-	DefaultRotateIntervalHours = 7 * 24
+	DefaultRotateIntervalHours = 24
 	DefaultQueryTimeoutSeconds = 60
 	MaxCheckinIntervalSeconds  = 24 * 3600
 )

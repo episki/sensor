@@ -112,9 +112,17 @@ type CheckinResponse struct {
 	PolicyVersion      string `json:"policy_version"`
 }
 
-// RotateResponse is what POST /rotate returns. Secret is shown once.
+// RotateRequest is the body of POST /rotate. NextSecret is the replacement the
+// sensor generated and saved before calling, which makes a retry after a lost
+// response safe.
+type RotateRequest struct {
+	NextSecret string `json:"next_secret,omitempty"`
+}
+
+// RotateResponse is what POST /rotate returns. Secret is present only when
+// the server minted the replacement itself (no next_secret was sent).
 type RotateResponse struct {
-	Secret             string `json:"secret"`
+	Secret             string `json:"secret,omitempty"`
 	RotatedAt          string `json:"rotated_at"`
 	PreviousValidUntil string `json:"previous_valid_until"`
 }

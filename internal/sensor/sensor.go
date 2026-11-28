@@ -193,7 +193,7 @@ func (s *Sensor) failure(err error) time.Duration {
 	switch {
 	case protocol.IsUnauthorized(err):
 		s.state.CredentialsRejected = true
-		s.d.Log.Error("the server rejected this sensor's credentials (revoked, or a rotation was lost); re-enroll with a new token", "sensor_id", s.creds.SensorID)
+		s.d.Log.Error("the server rejected this sensor's credentials (revoked in episki?); re-enroll with a new token", "sensor_id", s.creds.SensorID)
 		s.cfg = nil
 		if !s.unsaved {
 			// Reload next cycle, so a re-enrollment is picked up without a restart.
@@ -261,9 +261,17 @@ func (s *Sensor) detectOsquery(ctx context.Context) {
 
 func (s *Sensor) osqueryOK() bool { return s.osqueryVersion != nil && *s.osqueryVersion != "" }
 
-// withAuth calls fn with the current secret, falling back to the previous one
-// inside its grace window. It is where "keep the old secret until the new one
-// works" is decided.
+// withAuth calls fn with the current secret and, on a 401, with the pending
+// and then the previous secret. It is the one place that decides which stored
+// secret is the live one:
+//
+//   - current works: drop a previous secret kept since a rotation (the new
+//     one is now proven);
+//   - current is rejected, pending works: a rotation committed but its
+//     response was lost and the old secret's grace window has passed; promote
+//     pending;
+//   - current is rejected, previous (inside its grace window) works: the
+//     rotation did not take; revert to previous.
 func (s *Sensor) withAuth(fn func(secret string) error) error {
 	err := fn(s.creds.Secret)
 	if err == nil {
@@ -274,14 +282,27 @@ func (s *Sensor) withAuth(fn func(secret string) error) error {
 		}
 		return nil
 	}
-	if !protocol.IsUnauthorized(err) || s.creds.PreviousSecret == "" || s.d.Now().After(s.creds.PreviousValidUntil) {
+	if !protocol.IsUnauthorized(err) {
+		return err
+	}
+	if s.creds.PendingSecret != "" {
+		if perr := fn(s.creds.PendingSecret); perr == nil {
+			s.d.Log.Warn("current secret rejected but the pending one works (a rotation response was lost); promoting it")
+			s.creds.Secret = s.creds.PendingSecret
+			s.creds.PendingSecret, s.creds.PendingSince = "", time.Time{}
+			s.creds.PreviousSecret, s.creds.PreviousValidUntil = "", time.Time{}
+			s.creds.RotatedAt = s.d.Now()
+			s.state.LastRotatedAt = s.creds.RotatedAt
+			s.persist("promoting pending secret")
+			return nil
+		}
+	}
+	if s.creds.PreviousSecret == "" || s.d.Now().After(s.creds.PreviousValidUntil) {
 		return err
 	}
 	if perr := fn(s.creds.PreviousSecret); perr != nil {
 		return err
 	}
-	// The new secret does not work and the old one does: the rotation did not
-	// take. Go back to the old secret.
 	s.d.Log.Warn("rotated secret was rejected but the previous one works; reverting")
 	s.creds.Secret, s.creds.PreviousSecret, s.creds.PreviousValidUntil = s.creds.PreviousSecret, "", time.Time{}
 	s.persist("reverting rotation")
@@ -323,22 +344,67 @@ func (s *Sensor) fetchConfig(ctx context.Context) error {
 	return nil
 }
 
+// maybeRotate replaces the secret when it is due, or finishes a rotation a
+// previous cycle (or process) started.
+//
+// The replacement is generated here and saved as PendingSecret BEFORE the
+// server hears of it, then sent as next_secret. Whatever happens to the
+// response, the sensor therefore holds every secret the server might now
+// consider current: a lost response is retried next cycle with the same
+// next_secret (the server confirms it without a change while the old secret
+// is inside its grace window), and after the window withAuth finds that the
+// pending secret works and promotes it.
 func (s *Sensor) maybeRotate(ctx context.Context) {
 	now := s.d.Now()
-	last := s.creds.RotatedAt
-	if last.IsZero() {
-		last = s.creds.EnrolledAt
-	}
-	if now.Sub(last) < s.d.Config.RotateInterval() || now.Before(s.nextRotateTry) || s.creds.PreviousSecret != "" {
+	if now.Before(s.nextRotateTry) {
 		return
 	}
-	resp, err := s.client.Rotate(ctx, s.creds.Secret)
+	if s.creds.PendingSecret == "" {
+		last := s.creds.RotatedAt
+		if last.IsZero() {
+			last = s.creds.EnrolledAt
+		}
+		if now.Sub(last) < s.d.Config.RotateInterval() || s.creds.PreviousSecret != "" {
+			return
+		}
+		next, err := protocol.NewSensorSecret()
+		if err != nil {
+			s.d.Log.Error("could not generate a secret; rotation skipped", "err", err)
+			s.nextRotateTry = now.Add(rotateRetryWait)
+			return
+		}
+		updated := *s.creds
+		updated.PendingSecret, updated.PendingSince = next, now
+		if err := s.d.Store.Save(&updated); err != nil {
+			// Never ask the server to switch to a secret that is not on disk.
+			s.d.Log.Error("could not save the pending secret; rotation skipped", "err", err)
+			s.nextRotateTry = now.Add(rotateRetryWait)
+			return
+		}
+		s.creds = &updated
+	} else {
+		s.d.Log.Info("resuming an unfinished rotation", "pending_since", s.creds.PendingSince)
+	}
+
+	resp, err := s.client.Rotate(ctx, s.creds.Secret, s.creds.PendingSecret)
 	if err != nil {
-		s.nextRotateTry = now.Add(rotateRetryWait)
-		if protocol.IsRotateRequiresCurrent(err) {
-			s.d.Log.Error("server says the stored secret is no longer current (an earlier rotation response was lost); this sensor will need re-enrollment once the grace window ends", "err", err)
-		} else {
-			s.d.Log.Warn("secret rotation failed; will retry", "err", err)
+		switch {
+		case protocol.IsUnauthorized(err):
+			// The old secret is past its grace window; the next authenticated
+			// call tries the pending secret (withAuth).
+			s.d.Log.Warn("rotation retry rejected; will try the pending secret", "err", err)
+		case protocol.IsRotateRequiresCurrent(err):
+			// The server's current secret is neither ours nor the pending one:
+			// something else rotated it. The pending secret is useless.
+			s.d.Log.Error("server refused the rotation: the stored secret is not current and the pending one was not adopted", "err", err)
+			s.creds.PendingSecret, s.creds.PendingSince = "", time.Time{}
+			s.persist("discarding pending secret")
+			s.nextRotateTry = now.Add(rotateRetryWait)
+		case protocol.IsRetryable(err):
+			s.d.Log.Warn("rotation failed or its response was lost; keeping the pending secret and retrying next cycle", "err", err)
+		default:
+			s.d.Log.Warn("rotation failed; will retry", "err", err)
+			s.nextRotateTry = now.Add(rotateRetryWait)
 		}
 		return
 	}
@@ -348,6 +414,7 @@ func (s *Sensor) maybeRotate(ctx context.Context) {
 	}
 	s.creds.PreviousSecret, s.creds.PreviousValidUntil = s.creds.Secret, until
 	s.creds.Secret, s.creds.RotatedAt = resp.Secret, now
+	s.creds.PendingSecret, s.creds.PendingSince = "", time.Time{}
 	s.state.LastRotatedAt = now
 	s.persist("rotation")
 	s.d.Log.Info("secret rotated; previous secret kept until the new one is confirmed", "previous_valid_until", until)

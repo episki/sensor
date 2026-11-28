@@ -41,6 +41,11 @@ type Credentials struct {
 	SensorID               string `json:"sensor_id"`
 	AssetID                string `json:"asset_id,omitempty"`
 	Secret                 string `json:"secret"`
+	// PendingSecret is a replacement the sensor generated and saved BEFORE
+	// asking the server to rotate to it. It becomes Secret once the server
+	// confirms the rotation, or once it authenticates a request.
+	PendingSecret string    `json:"pending_secret,omitempty"`
+	PendingSince  time.Time `json:"pending_since,omitzero"`
 	// PreviousSecret is the secret a rotation replaced. It is kept until the
 	// new one has authenticated a request, then cleared.
 	PreviousSecret     string    `json:"previous_secret,omitempty"`
@@ -190,6 +195,8 @@ type MemoryStore struct {
 	Saves int
 	// FailSave makes Save fail, to test the rotation path.
 	FailSave error
+	// SaveHook, when set, can refuse a particular save (tests).
+	SaveHook func(*Credentials) error
 }
 
 // NewMemoryStore returns an empty MemoryStore.
@@ -213,6 +220,11 @@ func (m *MemoryStore) Save(c *Credentials) error {
 	defer m.mu.Unlock()
 	if m.FailSave != nil {
 		return m.FailSave
+	}
+	if m.SaveHook != nil {
+		if err := m.SaveHook(c); err != nil {
+			return err
+		}
 	}
 	cp := *c
 	m.c = &cp

@@ -90,11 +90,21 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	return newHarnessWithStore(t, nil)
+}
+
+// newHarnessWithStore enrolls against a fake core. A nil store means a
+// MemoryStore (h.store); any other store is used as is.
+func newHarnessWithStore(t *testing.T, store creds.Store) *harness {
+	t.Helper()
 	token := fakecore.NewToken()
 	h := &harness{core: fakecore.New(token), store: creds.NewMemoryStore(), runner: &fakeRunner{}, now: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
 	t.Cleanup(h.core.Close)
+	if store == nil {
+		store = h.store
+	}
 	h.deps = Deps{
-		Store:    h.store,
+		Store:    store,
 		Runner:   h.runner,
 		Native:   func() hostfacts.Native { return hostfacts.Native{Hostname: "native-host"} },
 		Config:   &config.Config{RotateIntervalHours: 24 * 7, QueryTimeoutSeconds: 5},
@@ -234,8 +244,11 @@ func TestRotationKeepsOldUntilNewWorks(t *testing.T) {
 	s := New(h.deps)
 	s.Cycle(context.Background())
 	after, _ := h.store.Load()
-	if h.core.Rotations != 1 || after.Secret == before.Secret {
-		t.Fatalf("not rotated: rotations=%d", h.core.Rotations)
+	if rotations, _ := h.core.Counts(); rotations != 1 || after.Secret == before.Secret {
+		t.Fatalf("not rotated: rotations=%d", rotations)
+	}
+	if !h.core.SecretIs(after.SensorID, after.Secret) {
+		t.Fatal("stored secret is not the server's current one")
 	}
 	if after.PreviousSecret != "" {
 		t.Fatal("previous secret should be dropped once the new one authenticated the check-in")
@@ -246,16 +259,22 @@ func TestRotationKeepsOldUntilNewWorks(t *testing.T) {
 	// Not rotated again in the next cycle.
 	h.now = h.now.Add(15 * time.Minute)
 	s.Cycle(context.Background())
-	if h.core.Rotations != 1 {
+	if rotations, _ := h.core.Counts(); rotations != 1 {
 		t.Fatal("rotated twice")
 	}
 }
 
-func TestRotationSurvivesSaveFailure(t *testing.T) {
+func TestRotationSurvivesSaveFailureAfterTheServerCommitted(t *testing.T) {
 	h := newHarness(t)
 	h.deps.Config.RotateIntervalHours = 1
 	h.now = h.now.Add(2 * time.Hour)
-	h.store.FailSave = errors.New("disk full")
+	// The pending save succeeds; every save after the promotion fails.
+	h.store.SaveHook = func(c *creds.Credentials) error {
+		if c.PendingSecret == "" {
+			return errors.New("disk full")
+		}
+		return nil
+	}
 	s := New(h.deps)
 	s.Cycle(context.Background())
 	if !s.unsaved {
@@ -264,29 +283,128 @@ func TestRotationSurvivesSaveFailure(t *testing.T) {
 	if len(h.core.Snapshot()) != 1 {
 		t.Fatal("check-in with the in-memory secret failed")
 	}
-	h.store.FailSave = nil
+	h.store.SaveHook = nil
 	h.now = h.now.Add(15 * time.Minute)
 	s.Cycle(context.Background())
 	stored, _ := h.store.Load()
-	if s.unsaved || stored.Secret != s.creds.Secret {
+	if s.unsaved || stored.Secret != s.creds.Secret || stored.PendingSecret != "" {
 		t.Fatal("rotated secret not persisted on retry")
 	}
 }
 
-func TestLostRotateResponseDoesNotBreakTheSensorImmediately(t *testing.T) {
+func TestRotationNeverStartsWithoutAPersistedPendingSecret(t *testing.T) {
 	h := newHarness(t)
 	h.deps.Config.RotateIntervalHours = 1
 	h.now = h.now.Add(2 * time.Hour)
-	h.core.DropRotateResponse = true
+	h.store.FailSave = errors.New("read-only filesystem")
 	s := New(h.deps)
 	s.Cycle(context.Background())
-	// The server rotated, the sensor never saw the new secret; the old one is
-	// still accepted inside the grace window, so this check-in works.
-	if h.core.Rotations != 1 || len(h.core.Snapshot()) != 1 {
-		t.Fatalf("rotations=%d checkins=%d", h.core.Rotations, len(h.core.Snapshot()))
+	if rotations, _ := h.core.Counts(); rotations != 0 {
+		t.Fatal("asked the server to rotate to a secret that was never saved")
 	}
-	// See docs/protocol.md "Known server issues": after the grace window this
-	// sensor is locked out; the client cannot recover the lost secret.
+	if s.creds.PendingSecret != "" {
+		t.Fatal("unsaved pending secret kept in memory")
+	}
+	if len(h.core.Snapshot()) != 1 {
+		t.Fatal("check-in must still happen")
+	}
+}
+
+// lostRotation runs one cycle whose /rotate commits server-side but loses its
+// response, and returns the pending secret the sensor kept.
+func lostRotation(t *testing.T, h *harness, s *Sensor) string {
+	t.Helper()
+	h.deps.Config.RotateIntervalHours = 1
+	h.now = h.now.Add(2 * time.Hour)
+	h.core.SetDropRotateResponse(true)
+	s.Cycle(context.Background())
+	h.core.SetDropRotateResponse(false)
+	stored, err := h.deps.Store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotations, _ := h.core.Counts(); rotations != 1 {
+		t.Fatalf("rotations = %d, want 1", rotations)
+	}
+	if stored.PendingSecret == "" || stored.PendingSecret == stored.Secret {
+		t.Fatalf("pending secret not kept after a lost response: %+v", stored)
+	}
+	if !h.core.SecretIs(stored.SensorID, stored.PendingSecret) {
+		t.Fatal("server's current secret is not the pending one")
+	}
+	// The old secret is still inside its grace window, so this check-in worked.
+	if n := len(h.core.Snapshot()); n != 1 {
+		t.Fatalf("check-ins = %d", n)
+	}
+	return stored.PendingSecret
+}
+
+func TestLostRotateResponseThenRetry(t *testing.T) {
+	h := newHarness(t)
+	s := New(h.deps)
+	pending := lostRotation(t, h, s)
+
+	// Next cycle, still inside the grace window: the retry names the same
+	// next_secret, authenticated by the old secret, and changes nothing.
+	h.now = h.now.Add(5 * time.Minute)
+	s.Cycle(context.Background())
+	rotations, confirmations := h.core.Counts()
+	if rotations != 1 || confirmations != 1 {
+		t.Fatalf("rotations=%d confirmations=%d, want 1/1", rotations, confirmations)
+	}
+	stored, _ := h.store.Load()
+	if stored.Secret != pending || stored.PendingSecret != "" || stored.PreviousSecret != "" {
+		t.Fatalf("pending not promoted and confirmed: %+v", stored)
+	}
+	if n := len(h.core.Snapshot()); n != 2 {
+		t.Fatalf("check-ins = %d", n)
+	}
+}
+
+func TestLostRotateResponseThenGraceExpiryRecoversViaPending(t *testing.T) {
+	h := newHarness(t)
+	s := New(h.deps)
+	pending := lostRotation(t, h, s)
+
+	// The old secret's grace window runs out before the next cycle.
+	h.core.SetNow(func() time.Time { return time.Now().Add(fakecore.Grace + time.Minute) })
+	h.now = h.now.Add(15 * time.Minute)
+	wait := s.Cycle(context.Background())
+	stored, _ := h.store.Load()
+	if stored.Secret != pending || stored.PendingSecret != "" {
+		t.Fatalf("pending not promoted after grace expiry: %+v", stored)
+	}
+	if s.state.CredentialsRejected || wait > 20*time.Minute {
+		t.Fatalf("sensor treated recovery as rejection: wait=%v", wait)
+	}
+	if n := len(h.core.Snapshot()); n != 2 {
+		t.Fatalf("check-ins = %d", n)
+	}
+	if rotations, _ := h.core.Counts(); rotations != 1 {
+		t.Fatal("recovery must not rotate again")
+	}
+}
+
+func TestPendingSecretSurvivesRestart(t *testing.T) {
+	store := creds.NewFileStore(t.TempDir())
+	h := newHarnessWithStore(t, store)
+	pending := lostRotation(t, h, New(h.deps))
+
+	// The process restarts: a fresh Sensor reads the pending secret from disk
+	// and finishes the rotation with it.
+	h.now = h.now.Add(5 * time.Minute)
+	restarted := New(h.deps)
+	restarted.Cycle(context.Background())
+	stored, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Secret != pending || stored.PendingSecret != "" {
+		t.Fatalf("rotation not finished after restart: %+v", stored)
+	}
+	if _, confirmations := h.core.Counts(); confirmations != 1 {
+		t.Fatalf("confirmations = %d, want 1", confirmations)
+	}
 }
 
 func TestRevokedSensorBacksOffAnHour(t *testing.T) {

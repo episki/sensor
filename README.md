@@ -113,7 +113,7 @@ Optional JSON file (unknown keys are rejected):
   "log_format": "json",
   "osqueryi_path": "/usr/bin/osqueryi",
   "checkin_interval_seconds": 3600,
-  "rotate_interval_hours": 168,
+  "rotate_interval_hours": 24,
   "query_timeout_seconds": 60,
   "state_dir": "/var/lib/episki-sensor"
 }
@@ -132,7 +132,10 @@ local config can add queries or relax the guard.
 ## Security model
 
 - The sensor authenticates with a per-device secret (`eps_…`) issued at
-  enrollment and rotated every 7 days; the server stores only its hash.
+  enrollment and rotated every 24 hours; the server stores only its hash.
+  The sensor generates each replacement itself and saves it before asking the
+  server to switch, so a rotation interrupted at any point (lost response,
+  crash, restart) is finished on the next cycle instead of locking it out.
   Revoking the sensor in episki stops it at the next check-in.
 - Credentials are stored per OS as described in
   [docs/protocol.md](docs/protocol.md#credential-storage): a root-only `0600`
