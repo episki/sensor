@@ -1,0 +1,59 @@
+version: 2
+# COOLDOWN. Dependabot proposes a version only once it has been public for
+# this many days. Most hijacked releases are caught and unpublished within
+# days, so the wait keeps a freshly compromised version out of a PR at all,
+# whoever ends up merging it. Security updates ignore the cooldown, so a fix
+# for a known advisory is still proposed at once.
+#
+# What merges without a human is decided in
+# .github/workflows/dependabot-auto-merge.yml: Go module and github-actions
+# patch and minor updates only. Everything else here waits for one.
+updates:
+  # Go modules. The binary depends only on the standard library and
+  # golang.org/x/sys (CONTRIBUTING.md), so one grouped PR a week at most.
+  - package-ecosystem: gomod
+    directory: '/'
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    assignees:
+      - justinleapline
+    labels:
+      - dependencies
+    commit-message:
+      prefix: fix
+      include: scope
+    groups:
+      go-modules:
+        patterns:
+          - '*'
+
+  # github actions — all grouped into a single pr
+  - package-ecosystem: github-actions
+    directory: '/'
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+    open-pull-requests-limit: 5
+    # `default-days` alone: the per-semver keys are documented only for
+    # package managers that resolve semver ranges, and an action is pinned to
+    # a commit here.
+    cooldown:
+      default-days: 7
+    assignees:
+      - justinleapline
+    labels:
+      - dependencies
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns:
+          - '*'

@@ -1,0 +1,122 @@
+# Auto-approve and squash-merge low-risk dependabot PRs:
+#   - Go modules (`go_modules`): patch and minor
+#   - GitHub Actions (`github_actions`): patch and minor
+#   - nothing else. Every major, and any update fetch-metadata cannot
+#     classify, waits for a human.
+# A grouped PR qualifies only if EVERY dependency in it does, judged from
+# fetch-metadata's per-dependency `updated-dependencies-json` (its top-level
+# fields describe one dependency, not the group).
+#
+# WHAT STANDS BETWEEN A HIJACKED RELEASE AND MAIN. A merge here does not ship
+# anything by itself (release.yml runs on a `v*` tag), but the next tag builds
+# a binary that runs as root on customer devices from whatever main holds.
+# What keeps a freshly compromised version out is `cooldown` in
+# .github/dependabot.yml (7 days before a release is even proposed), plus the
+# required checks: tests on three OSes, govulncheck and dependency review.
+# Ported from episki core, which merges devDependencies only because a merge
+# there deploys at once.
+#
+# Gated on BOTH the PR's author and the event's actor being dependabot. Under
+# pull_request_target this job holds a write token and the PAT. The author
+# check alone is not enough: fetch-metadata parses only the PR's first
+# commit, so someone appending a change to an eligible dependabot PR would
+# still read as "patch update" and get approved. When anyone else pushes to a
+# dependabot PR (actor != dependabot), the job instead turns auto-merge OFF,
+# so an approval or auto-merge granted earlier cannot carry the foreign
+# commit into main; a human has to merge it. The merge is also bound to the
+# head commit this run inspected (`--match-head-commit`).
+#
+# PUBLIC REPO: pull_request_target runs main's copy of this file with a write
+# token, for every PR, forks included. So: dependabot PRs only, from this
+# repository only (a fork cannot be dependabot's, but the head-repo check
+# costs nothing), and nothing here checks out or runs PR code. Event data
+# reaches the scripts only through env.
+#
+# The merge step runs on AUTOPILOT_GH_TOKEN, not GITHUB_TOKEN: GitHub does not
+# trigger workflows from events raised by GITHUB_TOKEN, so a merge made with
+# it would push to main without running ci.yml, security.yml or CodeQL on
+# the merge commit. Approval stays on GITHUB_TOKEN: it raises no push event,
+# and it keeps the review attributed to github-actions.
+name: dependabot auto-merge
+
+on: pull_request_target # zizmor: ignore[dangerous-triggers] -- needs a write token to approve and merge; never checks out or runs PR code (see header)
+
+permissions:
+  contents: read
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    if: >
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write # merge (when the PAT is unset)
+      pull-requests: write # approve, arm and disarm auto-merge
+    concurrency:
+      group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Someone else changed a dependabot PR — stop auto-merging it
+        if: github.actor != 'dependabot[bot]'
+        run: |
+          echo "::notice::${ACTOR} acted on this dependabot PR; disabling auto-merge so it needs a human merge."
+          gh pr merge --disable-auto "$PR_URL" || echo "auto-merge was not enabled"
+        env:
+          ACTOR: ${{ github.actor }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # zizmor flags a bare actor check as spoofable. These two only narrow:
+      # the job already requires the PR's author to be dependabot, and a
+      # non-dependabot actor goes to the disarm step above instead.
+      - name: Fetch dependabot metadata
+        if: github.actor == 'dependabot[bot]' # zizmor: ignore[bot-conditions] -- narrows the author check (see above)
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: '${{ secrets.GITHUB_TOKEN }}'
+
+      # Explicit allow-list on every field: fetch-metadata reports an EMPTY
+      # updateType when it can't classify a version change, and an empty or
+      # unknown value must not qualify (a `!= semver-major` test would let it
+      # through).
+      - name: Decide whether this update may merge unattended
+        if: github.actor == 'dependabot[bot]' # zizmor: ignore[bot-conditions] -- narrows the author check (see above)
+        id: policy
+        env:
+          DEPS: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        run: |
+          echo "$DEPS" | jq -r '.[] | "  \(.dependencyName): \(.packageEcosystem) \(.dependencyType) \(.updateType)"'
+          eligible="$(echo "$DEPS" | jq -r '
+            length > 0 and all(.[];
+              (.packageEcosystem == "go_modules" or .packageEcosystem == "github_actions")
+              and (.updateType == "version-update:semver-patch"
+                   or .updateType == "version-update:semver-minor"))')"
+          echo "eligible=$eligible" >> "$GITHUB_OUTPUT"
+          if [ "$eligible" != "true" ]; then
+            echo "::notice::Not auto-merging: only Go module and github-actions patch and minor updates merge unattended. This one needs a human to review and merge."
+          fi
+
+      - name: Approve PR
+        if: steps.policy.outputs.eligible == 'true'
+        run: gh pr review --approve "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Enable auto-merge
+        if: steps.policy.outputs.eligible == 'true'
+        # The fallback to GITHUB_TOKEN keeps dependabot PRs merging when the
+        # PAT is missing or expired, but say so: that merge runs no checks on
+        # main.
+        run: |
+          if [ -z "${AUTOPILOT_TOKEN}" ]; then
+            echo "::warning title=Merge will not run main's checks::AUTOPILOT_GH_TOKEN is unset or unreadable, so this merge runs on GITHUB_TOKEN and will NOT trigger ci.yml or security.yml on main. Repair the PAT."
+          fi
+          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AUTOPILOT_TOKEN: ${{ secrets.AUTOPILOT_GH_TOKEN }}
+          GH_TOKEN: ${{ secrets.AUTOPILOT_GH_TOKEN || secrets.GITHUB_TOKEN }}

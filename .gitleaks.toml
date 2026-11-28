@@ -1,0 +1,12 @@
+# gitleaks config for the `secret-scan` CI job (.github/workflows/security.yml).
+# Extends gitleaks' default ruleset and allowlists nothing: the repository's
+# history, test fixtures included, scans clean against the defaults.
+#
+# A test fixture must not look like a real token. If one has to, pin that one
+# finding by fingerprint in .gitleaksignore (commit:file:rule:line) rather than
+# adding a regex allowlist here, so a real secret elsewhere still fails.
+
+title = "episki-sensor gitleaks config"
+
+[extend]
+useDefault = true

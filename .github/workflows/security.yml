@@ -1,0 +1,101 @@
+name: security
+
+# Supply-chain and secret checks that need no build. CodeQL runs from
+# code-scanning default setup. Ported from episki core's security.yml; see .github/CLAUDE.md.
+#
+# PUBLIC REPO: this runs on `pull_request`, never `pull_request_target`, so a
+# fork's PR gets a read-only token and no secrets. Nothing here needs either.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  # Advisories land without a code change, so check main weekly as well.
+  schedule:
+    - cron: '17 6 * * 1'
+
+jobs:
+  # Fails when the code calls into a module (or a standard-library package of
+  # the pinned toolchain) with a known vulnerability. govulncheck reports only
+  # vulnerabilities whose symbols are reachable, so a hit here is one the
+  # binary can actually execute. The episki core counterpart is `bun audit`.
+  #
+  # Ignored: nothing. govulncheck has no per-advisory ignore flag; if one
+  # ever has to be tolerated, say why here and gate the step on it.
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  # gitleaks over the full git history of the commit under test (a second or
+  # two for this repo), so a secret committed and then removed in a later
+  # commit of the same PR is still caught. Uses the release binary,
+  # checksum-verified, rather than gitleaks-action, which requires a paid
+  # licence for organisation repos.
+  # .gitleaks.toml extends the default ruleset and allowlists nothing today.
+  # Pin an individual false positive in .gitleaksignore (its fingerprint,
+  # commit:file:rule:line), so a real secret on another line still fails.
+  #
+  # ONLY WHAT THIS RUN IS ABOUT. The scan follows history back from HEAD:
+  # main on a push or the weekly run, and on a pull_request the merge commit,
+  # whose parents are main and the PR's head, so every commit of the PR and
+  # all of main. gitleaks' default is `git log --all`, and the checkout below
+  # fetches every branch, so it would scan every branch anyone had pushed: one
+  # token-shaped fixture on an unrelated branch would turn `secret-scan` red
+  # on main and on every open PR, none of which could fix it. A branch is
+  # scanned when it has a PR against main, and fails that PR alone. A branch
+  # with no PR is covered by GitHub's own secret scanning and push protection
+  # (repo settings; see .github/CLAUDE.md).
+  secret-scan:
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+
+      - name: Scan for secrets
+        # `detect` scans the git history; .gitleaksignore is read from --source.
+        # `--log-opts` replaces gitleaks' own `--full-history --all`.
+        run: '"$RUNNER_TEMP/gitleaks" detect --source . --log-opts="--full-history HEAD" --redact --no-banner --config .gitleaks.toml --exit-code 1'
+
+  # Fails a PR that adds a dependency (a Go module or an action) with a known
+  # high or critical advisory. Free on public repos; it reads the dependency
+  # graph GitHub builds from go.mod and the workflow files.
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        with:
+          fail-on-severity: high

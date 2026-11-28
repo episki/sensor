@@ -1,0 +1,176 @@
+name: review-gate
+
+# Keeps the merge from going green while an AI reviewer is still reviewing.
+# Each reviewer gets its own commit status on the PR's head commit:
+#
+#   copilot-review     GitHub Copilot code review
+#   guardrails-review  AI Guardrails (Zenable, `ai-coding-guardrails[bot]`)
+#
+# Both are meant to be required checks on `main` (.github/CLAUDE.md lists the
+# settings). Ported from episki core's review-gate.yml.
+#
+# GUARDRAILS IS OPTIONAL. Zenable reviews only the repositories selected in
+# its app. Until this one is, leave the repo variable GUARDRAILS_REVIEW unset
+# and the `guardrails-review` leg posts success at once, saying it is off, so
+# requiring it never hangs a PR. Set GUARDRAILS_REVIEW to `on` once Zenable
+# reviews this repo, and the leg waits for its review like Copilot's.
+#
+# Why a gate at all: requiring resolved threads blocks nothing while a thread
+# does not exist yet. Copilot's review takes up to eight minutes, so CI could
+# be green and the PR merge before its findings arrived (episki core #873).
+#
+# ONE REVIEW PER PR, NOT PER PUSH. The gate passes once the reviewer has
+# reviewed the PR at any commit. Copilot reviews when the PR opens or leaves
+# draft (the `Automatic Copilot code review` ruleset must have "review new
+# pushes" OFF, or a later review can land after auto-merge has merged), and
+# every later push passes here at once, covered by CI. After a substantial
+# rework, request Copilot again from the PR's Reviewers menu; its threads
+# still block the merge until resolved.
+#
+# WHY pull_request_target: a `pull_request` run executes the PR's own copy of
+# this file, so a PR could edit the gate into passing itself. This runs
+# main's copy instead, and reports against the head SHA explicitly.
+#
+# PUBLIC REPO. pull_request_target hands every PR's run a write token, forks
+# included. That is safe here only because this job:
+#   - never checks out or runs PR code (it reads the reviews API and writes a
+#     status, nothing else);
+#   - passes event data (the author's login, the PR number, the SHA) to the
+#     script through env only, quoted, never `${{ }}` in `run:`;
+#   - holds `statuses: write` and `pull-requests: read`, no secret but
+#     GITHUB_TOKEN.
+# Fork PRs are gated too, which is the point: a fork PR merges only after its
+# reviews. Keep it that way. Never add a checkout of the PR head here.
+#
+# It polls rather than listening for the review: a `pull_request_review` run
+# started by the Copilot bot can be held for approval, and the polling run's
+# completion is what tells pr-autopilot.yml to sweep the review's threads.
+#
+# Passes straight away for:
+#   - Dependabot PRs: Copilot never reviews them, and dependabot-auto-merge
+#     would stall;
+#   - the one leg whose reviewer opened the PR: no reviewer reviews its own
+#     PR;
+#   - the Guardrails leg while GUARDRAILS_REVIEW is not `on` (above).
+# A draft is left pending (Copilot skips drafts); `ready_for_review` runs
+# this again.
+#
+# If no review arrives within 20 minutes (Copilot down, or it skipped the PR),
+# the status fails and says what to do.
+#
+# STACKED PRs: a PR opened against another PR's branch is not gated here (its
+# base is not main). When the parent merges, GitHub retargets it to main with
+# an `edited` event, so `edited` runs the gate, but only for a base change.
+
+permissions:
+  contents: read
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] -- reads the reviews API and writes a status only; never checks out PR code (see header)
+    branches:
+      - main
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+jobs:
+  wait-for-review:
+    name: wait for ${{ matrix.context }}
+    # A title or description edit is not a new head and changes nothing to wait for.
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    # Job-level, so a skipped run (a description edit) never joins the group.
+    # One group per reviewer, or the two matrix legs would cancel each other.
+    concurrency:
+      group: review-gate-${{ github.event.pull_request.number }}-${{ matrix.context }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      # Each reviewer's status stands alone: one timing out says nothing about
+      # the other's.
+      fail-fast: false
+      matrix:
+        include:
+          - context: copilot-review
+            reviewer: copilot-pull-request-reviewer[bot]
+            name: Copilot
+          - context: guardrails-review
+            reviewer: ai-coding-guardrails[bot]
+            name: AI Guardrails
+    permissions:
+      pull-requests: read # the PR's reviews
+      statuses: write # the gate's commit status
+    # Event data reaches the scripts only through env, quoted.
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      TARGET_SHA: ${{ github.event.pull_request.head.sha }}
+      AUTHOR: ${{ github.event.pull_request.user.login }}
+      DRAFT: ${{ github.event.pull_request.draft }}
+      REVIEWER: ${{ matrix.reviewer }}
+      REVIEWER_NAME: ${{ matrix.name }}
+      CONTEXT: ${{ matrix.context }}
+      GUARDRAILS_REVIEW: ${{ vars.GUARDRAILS_REVIEW }}
+      WAIT_MINUTES: '20'
+    steps:
+      - name: Wait for ${{ matrix.name }}'s review of the PR
+        run: |
+          set -uo pipefail
+          # Every call is capped at a minute, so a hung request can never
+          # outlast the deadline below: the script reports before the job's
+          # own timeout could cancel it.
+          status() {
+            timeout 60 gh api "repos/$GH_REPO/statuses/$TARGET_SHA" -f state="$1" -f context="$CONTEXT" \
+              -f description="$2" -f target_url="${GITHUB_SERVER_URL}/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
+          }
+          if [ "$CONTEXT" = guardrails-review ] && [ "${GUARDRAILS_REVIEW:-}" != on ]; then
+            status success "AI Guardrails is not enabled for this repo (GUARDRAILS_REVIEW is not 'on')."; exit 0
+          fi
+          if [ "$AUTHOR" = 'dependabot[bot]' ]; then
+            status success "Dependabot PR: not gated on AI review (Copilot does not review these)."; exit 0
+          fi
+          if [ "$AUTHOR" = "$REVIEWER" ]; then
+            # A bot login (`…[bot]`) is GitHub's, not something a PR can set,
+            # so only the reviewer's own app can match here.
+            status success "$REVIEWER_NAME opened this PR and does not review its own PRs."; exit 0
+          fi
+          if [ "$DRAFT" = true ]; then
+            # Pending, not success: marking a draft ready keeps the same head,
+            # and a success would hold until the ready_for_review run replaced
+            # it. A draft cannot merge anyway.
+            status pending "Draft: waiting for $REVIEWER_NAME once it is marked ready."; exit 0
+          fi
+
+          status pending "Waiting for $REVIEWER_NAME's review of this PR."
+          deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+          while :; do
+            # One count per page. A failed call (a 5xx, a rate limit) is read
+            # as "not yet", so it retries instead of ending the wait.
+            n=$(timeout 60 gh api "repos/$GH_REPO/pulls/$PR/reviews" --paginate \
+                  --jq "[.[] | select(.user.login == env.REVIEWER)] | length" \
+                  2>/dev/null | awk '{ s += $1 } END { print s + 0 }') || n=0
+            if [ "${n:-0}" -gt 0 ]; then
+              status success "$REVIEWER_NAME has reviewed this PR. Resolve its threads before merging."
+              exit 0
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              status failure "No $REVIEWER_NAME review after ${WAIT_MINUTES}m. Request it, then re-run."
+              touch "$RUNNER_TEMP/gate-reported"
+              echo "::error::$REVIEWER_NAME has not reviewed PR #$PR after $WAIT_MINUTES minutes. For Copilot, request it from the PR's Reviewers menu; for AI Guardrails, check that Zenable reviews this repository. Re-run this job once the review is in."
+              exit 1
+            fi
+            echo "Waiting for $REVIEWER_NAME's review of PR #$PR…"
+            sleep 30
+          done
+
+      # A step that fails another way (a status write refused) reports error
+      # rather than leaving the status pending. A run that never reaches this
+      # step (a lost runner, a cancellation) leaves it pending, which fails
+      # closed: the merge stays blocked until someone re-runs the job.
+      - name: Report an errored gate
+        if: failure()
+        run: |
+          # The timeout already reported its own failure.
+          [ -f "$RUNNER_TEMP/gate-reported" ] && exit 0
+          gh api "repos/$GH_REPO/statuses/$TARGET_SHA" -f state=error -f context="$CONTEXT" \
+            -f description="The gate errored; re-run it." \
+            -f target_url="${GITHUB_SERVER_URL}/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}" >/dev/null || true
