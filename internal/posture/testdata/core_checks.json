@@ -4,7 +4,8 @@
     "evaluated_by": "sensor",
     "platforms": {
       "darwin": [
-        "disk_encryption"
+        "disk_encryption",
+        "mounts_darwin"
       ],
       "windows": [
         "bitlocker_info"

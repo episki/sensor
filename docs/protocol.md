@@ -260,7 +260,7 @@ mirrors it in `internal/posture` and pins it with
 
 | check_id | macOS | Windows | Linux |
 |---|---|---|---|
-| `disk_encryption` | `disk_encryption` (FileVault on for a volume a local user unlocks, i.e. the startup disk; on only for other volumes is `error`) | `bitlocker_info` (protection on for C:) | `disk_encryption_linux` + `mounts_linux` (root's own device encrypted, LVM on LUKS included when osquery ties the LV to its crypt device; a stacked root it cannot tie to one while another device is encrypted is `error`) |
+| `disk_encryption` | `disk_encryption` + `mounts_darwin` (FileVault on for the volume mounted at `/System/Volumes/Data`, else `/`; no such mount or no row for its device is `error`) | `bitlocker_info` (protection on for C:) | `disk_encryption_linux` + `mounts_linux` (root's own device encrypted, LVM on LUKS included when osquery ties the LV to its crypt device; a stacked root it cannot tie to one while another device is encrypted is `error`) |
 | `screen_lock` | `managed_policies` + `screenlock` (MDM profile: password required, idle time + delay as `timeout_seconds`) | na | na |
 | `antivirus` | `processes` + `xprotect_meta` (a known AV/EDR process, or XProtect as built-in) | `windows_security_products` (an antivirus product On) | `processes_linux` (a known AV/EDR process) |
 | `password_manager` | `apps` (exact bundle id, or app name) | `programs` (product name, alone or followed by a version) | `deb_packages` + `rpm_packages` (exact package name) |

@@ -52,7 +52,7 @@ type Check struct {
 // fixture comparison.
 var Checks = []Check{
 	{ID: "disk_encryption", EvaluatedBy: "sensor", Platforms: map[string][]string{
-		Darwin:  {"disk_encryption"},
+		Darwin:  {"disk_encryption", "mounts_darwin"},
 		Windows: {"bitlocker_info"},
 		Linux:   {"disk_encryption_linux", "mounts_linux"},
 	}},

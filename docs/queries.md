@@ -18,6 +18,7 @@ Today it is `episki-baseline`:
 | rpm_packages | `SELECT * FROM rpm_packages;` | 6 h | linux | installed packages |
 | disk_encryption, disk_encryption_linux | `SELECT * FROM disk_encryption;` | 1 h | darwin; linux | FileVault / LUKS (posture) |
 | mounts_linux | `SELECT * FROM mounts;` | 1 h | linux | which device holds `/` (posture) |
+| mounts_darwin | `SELECT * FROM mounts;` | 1 h | darwin | which volume is mounted at `/System/Volumes/Data` (posture) |
 | bitlocker_info | `SELECT * FROM bitlocker_info;` | 1 h | windows | BitLocker (posture) |
 | screenlock | `SELECT * FROM screenlock;` | 1 h | darwin | screen lock (posture) |
 | managed_policies | `SELECT * FROM managed_policies;` | 1 h | darwin | MDM-managed screen-lock and update settings (posture) |

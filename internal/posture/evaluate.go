@@ -108,39 +108,47 @@ func diskEncryption(platform string, rows map[string][]osquery.Row) (string, str
 	switch platform {
 	case Darwin:
 		// osquery reports every block device, external and secondary disks
-		// included, and the pack sends no macOS mounts, so the volume mounted
-		// at / or /System/Volumes/Data cannot be named. What ties a volume to
-		// the startup disk is who unlocks it: osquery sets user_uuid only when
-		// one of the volume's FileVault crypto users is a local account, which
-		// is the startup volume group. An external or secondary volume
-		// encrypted with a disk password or recovery key has no such user, and
-		// its encryption says nothing about the startup disk.
-		vols := rows["disk_encryption"]
-		if len(vols) == 0 {
-			return Error, "osquery reported no volumes.", nil
-		}
-		var startupOn, otherOn, off bool
-		for _, v := range vols {
-			switch strings.ToLower(strings.TrimSpace(v["filevault_status"])) {
-			case "on":
-				if strings.TrimSpace(v["user_uuid"]) != "" {
-					startupOn = true
-				} else {
-					otherOn = true
+		// included, so the volume that matters is named by its mount: the
+		// Data volume (/System/Volumes/Data, macOS 10.15 and later) holds the
+		// user's data and is what FileVault protects; before 10.15, / is that
+		// volume. Without the mount, or without its device's row, nothing
+		// establishes the startup disk's status.
+		var mount osquery.Row
+		for _, path := range []string{"/System/Volumes/Data", "/"} {
+			for _, m := range rows["mounts_darwin"] {
+				if m["path"] == path {
+					mount = m
+					break
 				}
-			case "off":
-				off = true
+			}
+			if mount != nil {
+				break
 			}
 		}
-		switch {
-		case startupOn:
-			return Pass, "FileVault is on for the startup disk (a local user unlocks it).", map[string]any{"filevault": "on"}
-		case otherOn:
-			return Error, "FileVault is on only for volumes no local user unlocks (external or secondary disks), so the startup disk's FileVault status is not established.", nil
-		case off:
-			return Fail, "FileVault is off.", map[string]any{"filevault": "off"}
+		if mount == nil {
+			return Error, "Neither /System/Volumes/Data nor / was reported as mounted, so the startup volume is not known.", nil
 		}
-		return Error, "osquery reported no FileVault status for any volume.", nil
+		dev := strings.TrimSpace(mount["device"])
+		var vol osquery.Row
+		for _, v := range rows["disk_encryption"] {
+			if dev != "" && v["name"] == dev {
+				vol = v
+				break
+			}
+		}
+		if vol == nil {
+			return Error, fmt.Sprintf("osquery reported no encryption status for the startup volume (%s, mounted at %s).", dev, mount["path"]), nil
+		}
+		obs := map[string]any{"volume": dev, "mount": mount["path"]}
+		switch strings.ToLower(strings.TrimSpace(vol["filevault_status"])) {
+		case "on":
+			obs["filevault"] = "on"
+			return Pass, fmt.Sprintf("FileVault is on for the startup volume (%s).", dev), obs
+		case "off":
+			obs["filevault"] = "off"
+			return Fail, fmt.Sprintf("FileVault is off for the startup volume (%s).", dev), obs
+		}
+		return Error, fmt.Sprintf("FileVault's status for the startup volume (%s) is unknown.", dev), nil
 	case Windows:
 		vols := rows["bitlocker_info"]
 		if len(vols) == 0 {

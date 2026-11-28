@@ -282,6 +282,7 @@ var Pack = []map[string]any{
 	{"name": "windows_security_center", "query": "SELECT * FROM windows_security_center;", "interval": 3600, "platform": "windows", "description": "Firewall, antivirus, updates."},
 	{"name": "iptables", "query": "SELECT * FROM iptables;", "interval": 3600, "platform": "linux", "description": "Firewall rules."},
 	{"name": "mounts_linux", "query": "SELECT * FROM mounts;", "interval": 3600, "platform": "linux", "description": "Root filesystem device."},
+	{"name": "mounts_darwin", "query": "SELECT * FROM mounts;", "interval": 3600, "platform": "darwin", "description": "Which volume is mounted at /System/Volumes/Data (disk encryption)."},
 	{"name": "managed_policies", "query": "SELECT * FROM managed_policies;", "interval": 3600, "platform": "darwin", "description": "MDM-managed settings."},
 	{"name": "software_update_prefs", "query": "SELECT * FROM preferences WHERE domain = 'com.apple.SoftwareUpdate';", "interval": 3600, "platform": "darwin", "description": "Automatic update settings."},
 	{"name": "processes", "query": "SELECT name, path FROM processes;", "interval": 3600, "platform": "darwin", "description": "Running process names."},

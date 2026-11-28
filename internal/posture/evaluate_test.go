@@ -69,8 +69,9 @@ func TestMissingFailedOrRefusedQueryIsAnErrorNotAVerdict(t *testing.T) {
 }
 
 func TestDiskEncryption(t *testing.T) {
-	on := one(t, Darwin, "disk_encryption", Inputs{"disk_encryption": ran(osquery.Row{"name": "/dev/disk3s5", "filevault_status": "on", "user_uuid": "A1B2"})})
-	off := one(t, Darwin, "disk_encryption", Inputs{"disk_encryption": ran(osquery.Row{"name": "/dev/disk3s1", "filevault_status": "off", "encrypted": "1"})})
+	data := ran(osquery.Row{"path": "/System/Volumes/Data", "device": "/dev/disk3s5", "type": "apfs"})
+	on := one(t, Darwin, "disk_encryption", Inputs{"mounts_darwin": data, "disk_encryption": ran(osquery.Row{"name": "/dev/disk3s5", "filevault_status": "on"})})
+	off := one(t, Darwin, "disk_encryption", Inputs{"mounts_darwin": data, "disk_encryption": ran(osquery.Row{"name": "/dev/disk3s5", "filevault_status": "off", "encrypted": "1"})})
 	if on.Status != Pass || off.Status != Fail {
 		t.Fatalf("filevault: on=%s off=%s", on.Status, off.Status)
 	}
@@ -110,28 +111,37 @@ func TestDiskEncryption(t *testing.T) {
 	}
 }
 
-// TestFileVaultIsTheStartupDisks: only a volume a local user unlocks (osquery's
-// user_uuid) speaks for the startup disk; FileVault on an external or
-// secondary volume does not.
-func TestFileVaultIsTheStartupDisks(t *testing.T) {
-	vol := func(name, fv, user string) osquery.Row {
-		return osquery.Row{"name": name, "filevault_status": fv, "user_uuid": user}
+// TestFileVaultIsTheStartupVolumes: FileVault is read from the volume mounted
+// at /System/Volumes/Data (else /), matched by device; encryption on any
+// other volume says nothing, and a missing mount or row is an error.
+func TestFileVaultIsTheStartupVolumes(t *testing.T) {
+	mnt := func(path, device string) osquery.Row {
+		return osquery.Row{"path": path, "device": device, "type": "apfs"}
 	}
+	vol := func(name, fv string) osquery.Row {
+		return osquery.Row{"name": name, "filevault_status": fv}
+	}
+	modern := []osquery.Row{mnt("/", "/dev/disk3s1s1"), mnt("/System/Volumes/Data", "/dev/disk3s5"), mnt("/System/Volumes/Preboot", "/dev/disk3s2"), mnt("/Volumes/Backup", "/dev/disk4s1")}
 	cases := []struct {
-		name string
-		vols []osquery.Row
-		want string
+		name   string
+		mounts []osquery.Row
+		vols   []osquery.Row
+		want   string
 	}{
-		{"startup data volume on", []osquery.Row{vol("/dev/disk3s1", "on", ""), vol("/dev/disk3s5", "on", "A1B2"), vol("/dev/disk3s2", "off", "")}, Pass},
-		{"unencrypted startup, encrypted external", []osquery.Row{vol("/dev/disk3s5", "off", ""), vol("/dev/disk4s1", "on", "")}, Error},
-		{"encrypted external only, startup status unknown", []osquery.Row{vol("/dev/disk3s5", "unknown", ""), vol("/dev/disk4s1", "on", "")}, Error},
-		{"everything off", []osquery.Row{vol("/dev/disk3s1", "off", ""), vol("/dev/disk3s5", "off", "")}, Fail},
-		{"no status anywhere", []osquery.Row{vol("/dev/disk0", "unknown", ""), vol("/dev/disk0s1", "", "")}, Error},
-		{"no volumes", nil, Error},
+		{"data volume on", modern, []osquery.Row{vol("/dev/disk3s1", "off"), vol("/dev/disk3s2", "off"), vol("/dev/disk3s5", "on")}, Pass},
+		{"data volume off, external disk on", modern, []osquery.Row{vol("/dev/disk3s5", "off"), vol("/dev/disk4s1", "on")}, Fail},
+		{"data volume off, system snapshot on", modern, []osquery.Row{vol("/dev/disk3s1s1", "on"), vol("/dev/disk3s5", "off")}, Fail},
+		{"data volume status unknown, external on", modern, []osquery.Row{vol("/dev/disk3s5", "unknown"), vol("/dev/disk4s1", "on")}, Error},
+		{"data volume has no encryption row", modern, []osquery.Row{vol("/dev/disk3s1", "on"), vol("/dev/disk4s1", "on")}, Error},
+		{"before 10.15: / is the data volume", []osquery.Row{mnt("/", "/dev/disk1s1"), mnt("/Volumes/USB", "/dev/disk2s1")}, []osquery.Row{vol("/dev/disk1s1", "on"), vol("/dev/disk2s1", "off")}, Pass},
+		{"before 10.15: / off, external on", []osquery.Row{mnt("/", "/dev/disk1s1"), mnt("/Volumes/USB", "/dev/disk2s1")}, []osquery.Row{vol("/dev/disk1s1", "off"), vol("/dev/disk2s1", "on")}, Fail},
+		{"no startup mount reported", []osquery.Row{mnt("/Volumes/USB", "/dev/disk2s1")}, []osquery.Row{vol("/dev/disk2s1", "on")}, Error},
+		{"no mounts at all", nil, []osquery.Row{vol("/dev/disk3s5", "on")}, Error},
+		{"data mount with no device", []osquery.Row{mnt("/System/Volumes/Data", "")}, []osquery.Row{vol("", "on")}, Error},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			r := one(t, Darwin, "disk_encryption", Inputs{"disk_encryption": ran(c.vols...)})
+			r := one(t, Darwin, "disk_encryption", Inputs{"mounts_darwin": ran(c.mounts...), "disk_encryption": ran(c.vols...)})
 			if r.Status != c.want {
 				t.Fatalf("got %s (%s), want %s", r.Status, r.Details, c.want)
 			}
@@ -139,6 +149,10 @@ func TestFileVaultIsTheStartupDisks(t *testing.T) {
 				t.Fatalf("an error carries no observed facts: %+v", r)
 			}
 		})
+	}
+	// The mounts query must have run: without it nothing names the startup volume.
+	if r := one(t, Darwin, "disk_encryption", Inputs{"disk_encryption": ran(vol("/dev/disk3s5", "on"))}); r.Status != Error {
+		t.Fatalf("mounts_darwin absent: %+v", r)
 	}
 }
 
