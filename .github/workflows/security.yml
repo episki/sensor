@@ -1,7 +1,7 @@
 name: security
 
-# Supply-chain and secret checks that need no build. CodeQL lives in
-# codeql.yml. Ported from episki core's security.yml; see .github/CLAUDE.md.
+# Supply-chain and secret checks that need no build. CodeQL runs from
+# code-scanning default setup. Ported from episki core's security.yml; see .github/CLAUDE.md.
 #
 # PUBLIC REPO: this runs on `pull_request`, never `pull_request_target`, so a
 # fork's PR gets a read-only token and no secrets. Nothing here needs either.

@@ -47,7 +47,7 @@
 # code; event data reaches the script only through env.
 #
 # WHY THE PAT TO ARM: auto-merge merges as whoever armed it, and a merge made
-# by GITHUB_TOKEN raises no push event, so ci.yml, security.yml and codeql.yml
+# by GITHUB_TOKEN raises no push event, so ci.yml, security.yml and CodeQL
 # would never run on the merge commit. So it is armed with AUTOPILOT_GH_TOKEN.
 # Without the PAT it is not armed at all, and says so: merge by hand.
 #

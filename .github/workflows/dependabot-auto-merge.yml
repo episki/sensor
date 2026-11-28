@@ -34,7 +34,7 @@
 #
 # The merge step runs on AUTOPILOT_GH_TOKEN, not GITHUB_TOKEN: GitHub does not
 # trigger workflows from events raised by GITHUB_TOKEN, so a merge made with
-# it would push to main without running ci.yml, security.yml or codeql.yml on
+# it would push to main without running ci.yml, security.yml or CodeQL on
 # the merge commit. Approval stays on GITHUB_TOKEN: it raises no push event,
 # and it keeps the review attributed to github-actions.
 name: dependabot auto-merge
@@ -112,7 +112,7 @@ jobs:
         # main.
         run: |
           if [ -z "${AUTOPILOT_TOKEN}" ]; then
-            echo "::warning title=Merge will not run main's checks::AUTOPILOT_GH_TOKEN is unset or unreadable, so this merge runs on GITHUB_TOKEN and will NOT trigger ci.yml, security.yml or codeql.yml on main. Repair the PAT."
+            echo "::warning title=Merge will not run main's checks::AUTOPILOT_GH_TOKEN is unset or unreadable, so this merge runs on GITHUB_TOKEN and will NOT trigger ci.yml or security.yml on main. Repair the PAT."
           fi
           gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
         env:

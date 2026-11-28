@@ -10,7 +10,7 @@ the full reasoning; this file is the map and the maintainer checklist.
 |---|---|---|
 | `ci.yml` | push to `main`, PR | `test` on Linux, macOS and Windows (gofmt, `go vet`, staticcheck, `go test -race`), `build` for six GOOS/GOARCH targets, `goreleaser-check`, `actionlint` over every workflow |
 | `security.yml` | push to `main`, PR to `main`, weekly | `govulncheck` (reachable vulnerabilities in modules and the pinned toolchain's stdlib), `secret-scan` (gitleaks over the history behind `HEAD`, checksum-verified binary, `.gitleaks.toml`), `dependency-review` (PRs only) |
-| `codeql.yml` | push to `main`, PR to `main`, weekly | CodeQL for `go` and `actions`, security-extended. Can be replaced by code-scanning default setup; use one or the other |
+| CodeQL (default setup) | GitHub-managed: push and PR to `main`, weekly | Code scanning for `go` and `actions`, configured in Settings → Code security. There is no workflow file: GitHub refuses an advanced `codeql.yml` while default setup is on |
 | `release.yml` | `v*` tag | GoReleaser draft release, signing and the macOS `.pkg` (unchanged by this port, except `cache: false`) |
 | `review-gate.yml` | `pull_request_target` | Commit statuses `copilot-review` and `guardrails-review`, pending until that AI reviewer has reviewed the PR. The Guardrails leg passes at once unless the repo variable `GUARDRAILS_REVIEW` is `on` |
 | `pr-handoff.yml` | `pull_request_target`, every 15 min | Labels a maintainer's ready same-repo PR `autopilot` and arms auto-merge (squash) with `AUTOPILOT_GH_TOKEN`; the sweep re-arms what GitHub disarmed |
@@ -81,15 +81,14 @@ but nothing is enforced and nothing merges itself.
      `build darwin/arm64`, `build windows/amd64`, `build windows/arm64`
    - `goreleaser-check`, `actionlint`
    - `govulncheck`, `secret-scan`, `dependency-review`
-   - `codeql (go)`, `codeql (actions)` (or, with default setup, a *Require
-     code scanning results* rule for CodeQL instead)
+   - a *Require code scanning results* rule for CodeQL (default setup posts
+     `CodeQL`, not per-language jobs)
    - `copilot-review`, `guardrails-review`
 
    Add each one only after the workflow that posts it is on `main`, or every
    open PR blocks on a check nothing posts.
-7. **CodeQL**: keep `codeql.yml` and leave default setup **off**, or turn
-   default setup on (Go and actions, extended suite) and delete
-   `codeql.yml`.
+7. **CodeQL**: default setup on (Go and actions, extended suite). It is
+   already on; that is why the repo has no `codeql.yml`.
 8. **Secret Protection**: secret scanning and push protection on (Settings
    → Code security).
 9. **Zenable**: add `episki/sensor` to the AI Guardrails app's repository
