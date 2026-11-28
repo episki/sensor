@@ -2,6 +2,8 @@ package protocol_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -205,6 +207,64 @@ func TestErrorsNeverEchoSecrets(t *testing.T) {
 	e := &protocol.APIError{Status: 400, Message: "bad eps_" + strings.Repeat("a", 43)}
 	if strings.Contains(e.Error(), strings.Repeat("a", 43)) {
 		t.Fatal("secret echoed in error")
+	}
+}
+
+func TestValidateUploadURL(t *testing.T) {
+	for raw, insecure := range map[string]bool{
+		"https://abc.supabase.co/storage/v1/object/upload/sign/evidence/ws/x?token=t": false,
+		"http://127.0.0.1:54321/storage/v1/object/upload/sign/evidence/x?token=t":     true,
+	} {
+		if _, err := protocol.ValidateUploadURL(raw, insecure); err != nil {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		"http://abc.supabase.co/x", "http://127.0.0.1/x", "ftp://abc/x", "/relative?token=t",
+		"https://user:pw@abc.supabase.co/x", "file:///etc/shadow",
+	} {
+		if _, err := protocol.ValidateUploadURL(raw, false); err == nil {
+			t.Errorf("%s accepted", raw)
+		}
+	}
+	if _, err := protocol.ValidateUploadURL("http://storage.example.com/x", true); err == nil {
+		t.Error("insecure upload to a non-loopback host accepted")
+	}
+}
+
+func TestUploadSendsNoCredentialAndFollowsNoRedirect(t *testing.T) {
+	var sawAuth, redirected bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			sawAuth = true
+		}
+		if r.URL.Path == "/elsewhere" {
+			redirected = true
+		}
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+			return
+		}
+		if r.Method != http.MethodPut || r.Header.Get("x-upsert") != "false" || r.Header.Get("Content-Type") != "text/plain" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c := protocol.NewClient("https://app.example.com")
+	if err := c.Upload(context.Background(), srv.URL+"/ok?token=t", true, []byte("x"), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	err := c.Upload(context.Background(), srv.URL+"/redirect?token=secret-token", true, []byte("x"), "text/plain")
+	if err == nil || redirected {
+		t.Fatalf("redirect followed (err %v)", err)
+	}
+	if strings.Contains(err.Error(), "secret-token") {
+		t.Fatalf("error echoes the upload token: %v", err)
+	}
+	if sawAuth {
+		t.Fatal("upload carried an Authorization header")
 	}
 }
 

@@ -11,6 +11,11 @@ install on your fleet.
 - **Read-only.** The only process the sensor ever starts is `osqueryi`, with a
   fixed argument list, to run a `SELECT`. It executes no commands, scripts or
   updates, and opens no listening port.
+- **Files only under a default-deny allowlist.** When an episki admin asks for
+  configuration files as evidence, the sensor reads only what a profile
+  allows, never anything on its compiled-in hard deny (keys, shadow files,
+  keychains, browser profiles, `.env`, registry hives), and never more than
+  your own host policy file allows ([docs/collection.md](docs/collection.md)).
 - **You can see every query.** `episki-sensor queries` prints the exact pack
   this host runs, which ones it refused, and the denylist. The pack is
   documented in [docs/queries.md](docs/queries.md).
@@ -34,6 +39,7 @@ install on your fleet.
 | IP and MAC addresses (loopback / link-local dropped) | `interface_addresses`, `interface_details` | every check-in |
 | installed software: name, version, publisher, install date | `apps` (macOS), `programs` (Windows), `deb_packages` / `rpm_packages` (Linux) | every 6 h |
 | sensor and osquery versions | the binaries | every check-in |
+| configuration files a collection profile names (text, ≤ 1 MiB each) | the file, read-only, under the hard deny and your host policy | on the profile's schedule; unchanged files are not re-sent |
 | posture results (status, details, facts such as a timeout or an admin count) | the posture queries, evaluated on the host | hourly |
 
 It also reports **posture**: disk encryption, screen lock, antivirus / EDR,

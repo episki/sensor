@@ -83,10 +83,21 @@ type Config struct {
 		Pack     string           `json:"pack"`
 		Schedule []ScheduledQuery `json:"schedule"`
 	} `json:"osquery"`
-	// CollectionProfiles is always empty until file collection ships; the
-	// sensor refuses to act on a non-empty list (see sensor.Loop).
-	CollectionProfiles []any  `json:"collection_profiles"`
-	PolicyVersion      string `json:"policy_version"`
+	// CollectionProfiles are the files this sensor's workspace asks it to
+	// collect (EAOS-318). Each runs under the local hard deny and host policy
+	// (internal/collect); the server cannot widen either.
+	CollectionProfiles []CollectionProfile `json:"collection_profiles"`
+	PolicyVersion      string              `json:"policy_version"`
+}
+
+// CollectionProfile is one entry of config.collection_profiles.
+type CollectionProfile struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	OSFamily        string   `json:"os_family"` // linux | macos | windows
+	Allow           []string `json:"allow"`
+	Deny            []string `json:"deny"`
+	IntervalSeconds int      `json:"interval_seconds"`
 }
 
 // SoftwareItem is one installed package.
@@ -128,6 +139,102 @@ type RotateResponse struct {
 	Secret             string `json:"secret,omitempty"`
 	RotatedAt          string `json:"rotated_at"`
 	PreviousValidUntil string `json:"previous_valid_until"`
+}
+
+// Collected-file bounds from the server's schemas.
+const (
+	MaxFileBytes         = 1024 * 1024
+	MaxFileName          = 300
+	MaxCollectionPath    = 4096
+	MaxReportCollected   = 256
+	MaxReportSkipped     = 500
+	MaxSkipDetail        = 500
+	FileMimeText         = "text/plain"
+	CollectionOutcomeNew = "new"
+)
+
+// FileCollection ties an uploaded file to the profile that collected it.
+// Path is the normalised path as found, RealPath its normalised real path.
+type FileCollection struct {
+	ProfileID string `json:"profile_id"`
+	Path      string `json:"path"`
+	RealPath  string `json:"real_path"`
+}
+
+// FilePrepareRequest is the body of POST /files/prepare.
+type FilePrepareRequest struct {
+	Name       string          `json:"name"`
+	MimeType   string          `json:"mime_type"`
+	SizeBytes  int             `json:"size_bytes"`
+	Checksum   string          `json:"checksum"` // SHA-256 hex
+	Collection *FileCollection `json:"collection,omitempty"`
+}
+
+// FilePrepareResponse is what POST /files/prepare returns: either Unchanged
+// (the server already holds these exact bytes for this device and path; do
+// not upload) or where to upload them.
+type FilePrepareResponse struct {
+	Unchanged   bool   `json:"unchanged"`
+	EvidenceID  string `json:"evidence_id,omitempty"`
+	ArtifactID  string `json:"artifact_id,omitempty"`
+	StoragePath string `json:"storage_path,omitempty"`
+	UploadURL   string `json:"upload_url,omitempty"`
+	UploadToken string `json:"upload_token,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+}
+
+// FileCompleteRequest is the body of POST /files/complete.
+type FileCompleteRequest struct {
+	ArtifactID  string          `json:"artifact_id"`
+	Name        string          `json:"name"`
+	MimeType    string          `json:"mime_type"`
+	Checksum    string          `json:"checksum"`
+	Description *string         `json:"description,omitempty"`
+	Collection  *FileCollection `json:"collection,omitempty"`
+}
+
+// FileCompleteResponse is what POST /files/complete returns. Outcome is
+// new | changed | unchanged.
+type FileCompleteResponse struct {
+	OK         bool   `json:"ok"`
+	ArtifactID string `json:"artifact_id"`
+	EvidenceID string `json:"evidence_id"`
+	Outcome    string `json:"outcome"`
+	Version    *int   `json:"version"`
+}
+
+// CollectedFile is one file a run filed as evidence.
+type CollectedFile struct {
+	Path       string `json:"path"`
+	Outcome    string `json:"outcome"`
+	EvidenceID string `json:"evidence_id"`
+}
+
+// SkippedFile is one file (or a whole run, with Path "") not collected.
+type SkippedFile struct {
+	Path     string `json:"path"`
+	Reason   string `json:"reason"`
+	RealPath string `json:"real_path,omitempty"`
+	Pattern  string `json:"pattern,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// CollectionReport is the body of POST /collections: one profile run.
+type CollectionReport struct {
+	ProfileID     string          `json:"profile_id"`
+	StartedAt     string          `json:"started_at"`  // RFC 3339
+	FinishedAt    string          `json:"finished_at"` // RFC 3339
+	HostPolicy    string          `json:"host_policy"` // none | applied | invalid | disabled
+	Collected     []CollectedFile `json:"collected"`
+	Skipped       []SkippedFile   `json:"skipped"`
+	SkippedTotal  int             `json:"skipped_total"`
+	PolicyVersion *string         `json:"policy_version,omitempty"`
+}
+
+// CollectionReportResponse is what POST /collections returns.
+type CollectionReportResponse struct {
+	OK    bool   `json:"ok"`
+	RunID string `json:"run_id"`
 }
 
 // CheckResult is one posture check's outcome (POST /results). Status is

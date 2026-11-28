@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,11 @@ type Config struct {
 	QueryTimeoutSeconds int `json:"query_timeout_seconds,omitempty"`
 	// StateDir holds credentials and state (default: platform path).
 	StateDir string `json:"state_dir,omitempty"`
+
+	// Path is the config file this was loaded from (set by Load, whether or
+	// not the file exists; never read from the file). File collection never
+	// reads it.
+	Path string `json:"-"`
 }
 
 // Defaults.
@@ -75,7 +81,10 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 	if path == "" {
 		path = DefaultConfigFile()
 	}
-	c := &Config{}
+	c := &Config{Path: path}
+	if abs, err := filepath.Abs(path); err == nil {
+		c.Path = abs
+	}
 	raw, err := readTrusted(path)
 	switch {
 	case err == nil && strings.TrimSpace(string(raw)) == "":

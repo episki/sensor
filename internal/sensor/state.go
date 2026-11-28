@@ -35,6 +35,8 @@ type State struct {
 	LastResultsCounts  map[string]int `json:"last_results_counts,omitempty"`
 	ResultsUnsupported bool           `json:"results_unsupported,omitempty"`
 	Queries            []QueryState   `json:"queries,omitempty"`
+	// Collections is each collection profile's last run.
+	Collections []CollectionState `json:"collections,omitempty"`
 }
 
 // QueryState summarises one scheduled query.

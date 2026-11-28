@@ -14,6 +14,12 @@ const (
 	CodePayloadTooLarge       = "sensor_payload_too_large"
 	CodeResultsNotImplemented = "sensor_results_not_implemented"
 	CodeRotateRequiresCurrent = "sensor_rotate_requires_current_secret"
+	// CodeCollectionProfileNotFound: the profile named in a collection was
+	// removed or no longer applies to this device.
+	CodeCollectionProfileNotFound = "collection_profile_not_found"
+	// CodeCollectionPathRefused: the server's own check of the path against
+	// the profile refused it (data.reason says why).
+	CodeCollectionPathRefused = "collection_path_refused"
 )
 
 // APIError is a non-2xx answer from the server.
@@ -22,6 +28,7 @@ type APIError struct {
 	Message string // statusMessage
 	Code    string // data.code, when present
 	Field   string // data.field on a 400
+	Reason  string // data.reason on a 422 collection_path_refused
 }
 
 func (e *APIError) Error() string {
@@ -35,6 +42,9 @@ func (e *APIError) Error() string {
 	if e.Field != "" {
 		s += " field=" + e.Field
 	}
+	if e.Reason != "" {
+		s += " reason=" + e.Reason
+	}
 	return redact.String(s)
 }
 
@@ -43,8 +53,9 @@ type errorBody struct {
 	StatusMessage string `json:"statusMessage"`
 	Message       string `json:"message"`
 	Data          struct {
-		Code  string `json:"code"`
-		Field string `json:"field"`
+		Code   string `json:"code"`
+		Field  string `json:"field"`
+		Reason string `json:"reason"`
 	} `json:"data"`
 }
 
@@ -57,7 +68,10 @@ func parseAPIError(status int, body []byte) *APIError {
 		} else if b.Message != "" {
 			e.Message = b.Message
 		}
-		e.Code, e.Field = b.Data.Code, b.Data.Field
+		e.Code, e.Field, e.Reason = b.Data.Code, b.Data.Field, b.Data.Reason
+		if len(e.Reason) > 64 {
+			e.Reason = e.Reason[:64]
+		}
 	}
 	// Never echo more than a short line of whatever the server sent.
 	if len(e.Message) > 200 {
@@ -117,4 +131,16 @@ func IsRetryable(err error) bool {
 		return true // transport error
 	}
 	return e.Status == http.StatusRequestTimeout || e.Status == http.StatusTooManyRequests || e.Status >= 500
+}
+
+// IsCollectionProfileNotFound: the profile a collection names is gone.
+func IsCollectionProfileNotFound(err error) bool {
+	e, ok := asAPIError(err)
+	return ok && e.Status == http.StatusNotFound && e.Code == CodeCollectionProfileNotFound
+}
+
+// IsCollectionPathRefused: the server refused the path for the profile.
+func IsCollectionPathRefused(err error) bool {
+	e, ok := asAPIError(err)
+	return ok && e.Code == CodeCollectionPathRefused
 }

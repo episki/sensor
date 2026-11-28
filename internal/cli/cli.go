@@ -357,6 +357,17 @@ func cmdStatus(args []string, env Env) error {
 		if st.LastError != "" {
 			fmt.Fprintf(tw, "last_error:\t%s (%s)\n", st.LastError, timeOrDash(st.LastErrorAt))
 		}
+		for _, c := range st.Collections {
+			line := fmt.Sprintf("%s: last run %s, %d collected (%d unchanged), %d skipped, host policy %s",
+				orDash(c.Name), timeOrDash(c.LastRunAt), c.Collected, c.Unchanged, c.Skipped, orDash(c.HostPolicy))
+			if c.Ignored != "" {
+				line = fmt.Sprintf("%s: ignored (%s)", orDash(c.Name), c.Ignored)
+			}
+			if c.Error != "" {
+				line += " — error: " + c.Error
+			}
+			fmt.Fprintf(tw, "collection:\t%s\n", line)
+		}
 	} else {
 		fmt.Fprintf(tw, "state:\tno state yet (is the service running?)\n")
 	}

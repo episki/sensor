@@ -15,6 +15,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/episki/sensor/internal/collect"
 	"github.com/episki/sensor/internal/config"
 	"github.com/episki/sensor/internal/creds"
 	"github.com/episki/sensor/internal/hostfacts"
@@ -61,6 +62,17 @@ type Deps struct {
 	NewClient func(origin string) *protocol.Client
 	// OsqueryPath is reported in status only.
 	OsqueryPath string
+	// CollectFS is where collection profiles read from (nil: the real
+	// filesystem). Tests point it at a temporary tree.
+	CollectFS collect.ReadFS
+	// CollectOS overrides this host's OS family for collection (tests).
+	CollectOS string
+	// HostPolicy reads the host owner's policy (zero: the platform path,
+	// owned by root).
+	HostPolicy collect.HostPolicyLoader
+	// CollectionBudget bounds one cycle's file collection (zero:
+	// DefaultCollectionBudget).
+	CollectionBudget time.Duration
 }
 
 func (d *Deps) fill() {
@@ -78,6 +90,9 @@ func (d *Deps) fill() {
 	}
 	if d.Config == nil {
 		d.Config = &config.Config{RotateIntervalHours: config.DefaultRotateIntervalHours, QueryTimeoutSeconds: config.DefaultQueryTimeoutSeconds}
+	}
+	if d.CollectFS == nil {
+		d.CollectFS = collect.NewOSFS("")
 	}
 }
 
@@ -101,6 +116,7 @@ type Sensor struct {
 	resultsUnsupported bool
 	nextRotateTry      time.Time
 	state              State
+	collections        map[string]*CollectionState // nil until seeded from state
 }
 
 // New builds a sensor.
@@ -181,6 +197,9 @@ func (s *Sensor) Cycle(ctx context.Context) time.Duration {
 		s.cfg = nil
 		return Jitter(5*time.Second, 0.5, s.d.Rand)
 	}
+	// File collection runs after a check-in under an unchanged policy, so a
+	// profile an admin just removed is never run from a stale config.
+	s.runDueCollections(ctx)
 	next := time.Duration(resp.NextCheckinSeconds) * time.Second
 	if next <= 0 && s.cfg != nil {
 		next = time.Duration(s.cfg.CheckinIntervalSeconds) * time.Second
@@ -282,12 +301,15 @@ func sameStoredCreds(a, b *creds.Credentials) bool {
 }
 
 // forgetIdentity drops the identity and everything derived from it: the
-// server config, query results and schedule state, and any unsaved secret.
+// server config, query results, query and collection schedule state, and any
+// unsaved secret. Collection state is emptied, not unset, so the state file
+// (the old identity's) does not seed it again.
 func (s *Sensor) forgetIdentity() {
 	s.creds, s.client, s.cfg = nil, nil, nil
 	s.results = hostfacts.Results{}
 	s.lastRun = map[string]time.Time{}
 	s.queryState = map[string]*QueryState{}
+	s.collections = map[string]*CollectionState{}
 	s.softwareDirty, s.unsaved = false, false
 	s.nextRotateTry = time.Time{}
 	s.backoff.Reset()
@@ -390,10 +412,6 @@ func (s *Sensor) fetchConfig(ctx context.Context) error {
 	if cfg.SensorID != "" && cfg.SensorID != s.creds.SensorID {
 		s.d.Log.Warn("server config names a different sensor id", "stored", s.creds.SensorID, "server", cfg.SensorID)
 	}
-	if len(cfg.CollectionProfiles) > 0 {
-		// Default deny: this build has no file collection.
-		s.d.Log.Warn("server sent collection profiles; this sensor version does not collect files and ignores them", "count", len(cfg.CollectionProfiles))
-	}
 	s.cfg = cfg
 	s.state.PolicyVersion = cfg.PolicyVersion
 	// A new config may come with a server that now takes results.
@@ -402,7 +420,7 @@ func (s *Sensor) fetchConfig(ctx context.Context) error {
 	if err := writeJSON(s.d.StateDir, configFile, cfg); err != nil {
 		s.d.Log.Debug("could not cache server config", "err", err)
 	}
-	s.d.Log.Info("config loaded", "policy_version", cfg.PolicyVersion, "queries", len(cfg.Osquery.Schedule))
+	s.d.Log.Info("config loaded", "policy_version", cfg.PolicyVersion, "queries", len(cfg.Osquery.Schedule), "collection_profiles", len(cfg.CollectionProfiles))
 	return nil
 }
 
@@ -647,6 +665,9 @@ func (s *Sensor) saveState() {
 		s.state.Queries = append(s.state.Queries, *qs)
 	}
 	sort.Slice(s.state.Queries, func(i, j int) bool { return s.state.Queries[i].Name < s.state.Queries[j].Name })
+	if s.collections != nil {
+		s.state.Collections = s.collectionStates()
+	}
 	if err := writeJSON(s.d.StateDir, stateFile, s.state); err != nil {
 		s.d.Log.Debug("could not write state", "err", err)
 	}
