@@ -9,6 +9,15 @@ import (
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
+// writeConfig writes a config file the trust check accepts.
+func writeConfig(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secureTestFile(t, path)
+}
+
 func TestExplicitMissingFileIsAnError(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "missing.json"), env(nil)); err == nil {
 		t.Fatal("an explicit missing config file must be an error")
@@ -17,7 +26,7 @@ func TestExplicitMissingFileIsAnError(t *testing.T) {
 
 func TestDefaultsApplied(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
-	_ = os.WriteFile(p, []byte(`{}`), 0o600)
+	writeConfig(t, p, `{}`)
 	c, err := Load(p, env(nil))
 	if err != nil {
 		t.Fatal(err)
@@ -30,9 +39,7 @@ func TestDefaultsApplied(t *testing.T) {
 
 func TestFileThenEnvOverride(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(p, []byte(`{"log_level":"debug","osqueryi_path":"/x/osqueryi","checkin_interval_seconds":1800}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeConfig(t, p, `{"log_level":"debug","osqueryi_path":"/x/osqueryi","checkin_interval_seconds":1800}`)
 	c, err := Load(p, env(map[string]string{EnvOsqueryi: "/y/osqueryi", EnvStateDir: "/tmp/s"}))
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +61,7 @@ func TestRejectsUnknownFieldsAndBadValues(t *testing.T) {
 		"timeout": `{"query_timeout_seconds":9999}`,
 	} {
 		p := filepath.Join(dir, name+".json")
-		_ = os.WriteFile(p, []byte(body), 0o600)
+		writeConfig(t, p, body)
 		if _, err := Load(p, env(nil)); err == nil {
 			t.Errorf("%s: accepted %s", name, body)
 		}

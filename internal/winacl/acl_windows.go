@@ -5,6 +5,8 @@ package winacl
 import (
 	"errors"
 	"fmt"
+	"os"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -148,4 +150,49 @@ func CheckPath(path string, mask windows.ACCESS_MASK, trusted func(*windows.SID)
 		return fmt.Errorf("%s %w", path, err)
 	}
 	return nil
+}
+
+// NotReparse refuses a path that is a reparse point (a junction or symlink
+// that would take reads and writes somewhere else) or is not the kind of
+// object expected: a directory when wantDir, else a regular file.
+func NotReparse(path string, wantDir bool) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	attrs, ok := fi.Sys().(*syscall.Win32FileAttributeData)
+	if !ok {
+		return fmt.Errorf("%s: cannot read its attributes", path)
+	}
+	if attrs.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("%s is a reparse point (junction or symlink)", path)
+	}
+	if wantDir && !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", path)
+	}
+	if !wantDir && !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	return nil
+}
+
+// SetAdminOwned makes Administrators the owner of path and replaces its DACL
+// with the protected one in sddl (e.g. "D:P(A;;FA;;;SY)(A;;FA;;;BA)"), in one
+// call. It needs an elevated (or SYSTEM) caller.
+func SetAdminOwned(path, sddl string) error {
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		admins, nil, dacl, nil)
 }

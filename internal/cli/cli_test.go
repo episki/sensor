@@ -24,7 +24,10 @@ func newEnv(t *testing.T) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	_ = os.WriteFile(cfgPath, []byte(`{}`), 0o600)
+	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secureTestFile(t, cfgPath)
 	te := &testEnv{out: &bytes.Buffer{}, err: &bytes.Buffer{}, store: creds.NewMemoryStore()}
 	te.vars = map[string]string{
 		config.EnvConfigFile: cfgPath,

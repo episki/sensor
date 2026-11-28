@@ -3,7 +3,11 @@
 //
 // Nothing here can make the sensor collect more than the server's pack allows
 // or run anything other than osqueryi: the local file can only point at the
-// osqueryi binary, change log level, and slow the sensor down.
+// osqueryi binary, change log level, and slow the sensor down. Because it can
+// point at a binary and a state directory, the file is refused (and none of
+// it used) unless only an administrator or the sensor's own user could have
+// written it; the paths it names still pass the binary and credentials-store
+// checks of their own.
 package config
 
 import (
@@ -72,7 +76,7 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 		path = DefaultConfigFile()
 	}
 	c := &Config{}
-	raw, err := os.ReadFile(path)
+	raw, err := readTrusted(path)
 	switch {
 	case err == nil && strings.TrimSpace(string(raw)) == "":
 		// An empty file is an empty config.
@@ -91,6 +95,26 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 	}
 	c.fill()
 	return c, c.validate()
+}
+
+// ErrUntrustedConfig marks a config file refused because someone other than
+// an administrator (root, SYSTEM, Administrators) or the sensor's own user
+// could have written it. Its settings are never used, not even in part.
+var ErrUntrustedConfig = errors.New("untrusted config file")
+
+// readTrusted reads the config file after checking who could have written
+// it. The file can point the sensor at an osqueryi binary and a state
+// directory, so a planted one is refused rather than read. A missing file is
+// returned as os.ErrNotExist, unchecked.
+func readTrusted(path string) ([]byte, error) {
+	if _, err := os.Lstat(path); err != nil {
+		return nil, err
+	}
+	real, err := trustedConfigFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: refusing it (%s): %v", ErrUntrustedConfig, untrustedConfigHint, err)
+	}
+	return os.ReadFile(real)
 }
 
 func (c *Config) applyEnv(getenv func(string) string) error {
