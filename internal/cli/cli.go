@@ -347,6 +347,10 @@ func cmdStatus(args []string, env Env) error {
 		fmt.Fprintf(tw, "last_checkin:\t%s\n", timeOrDash(st.LastCheckinAt))
 		fmt.Fprintf(tw, "next_checkin:\t%s\n", timeOrDash(st.NextCheckinAt))
 		fmt.Fprintf(tw, "last_software_sent:\t%s (%d packages)\n", timeOrDash(st.LastSoftwareSentAt), st.LastSoftwareCount)
+		fmt.Fprintf(tw, "last_results_sent:\t%s%s\n", timeOrDash(st.LastResultsAt), resultCounts(st.LastResultsCounts))
+		if st.ResultsUnsupported {
+			fmt.Fprintf(tw, "results:\tthe server does not accept posture results yet\n")
+		}
 		if st.CredentialsRejected {
 			fmt.Fprintf(tw, "credentials_rejected:\ttrue (re-enroll with a new token)\n")
 		}
@@ -357,6 +361,20 @@ func cmdStatus(args []string, env Env) error {
 		fmt.Fprintf(tw, "state:\tno state yet (is the service running?)\n")
 	}
 	return tw.Flush()
+}
+
+// resultCounts renders " (pass 5, fail 1, …)" in a fixed status order.
+func resultCounts(c map[string]int) string {
+	if len(c) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, k := range []string{"pass", "fail", "na", "error"} {
+		if n := c[k]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", k, n))
+		}
+	}
+	return " (" + strings.Join(parts, ", ") + ")"
 }
 
 func orDash(s string) string {

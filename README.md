@@ -19,8 +19,8 @@ install on your fleet.
   makes network requests, or that is anything but a single `SELECT`, whatever
   the server sends ([docs/queries.md](docs/queries.md#the-local-guard-default-deny)).
 - **What it sends** is listed field by field in
-  [docs/protocol.md](docs/protocol.md#hostfacts): host facts and the installed
-  software list, to the one episki origin you enrolled with, over HTTPS.
+  [docs/protocol.md](docs/protocol.md#hostfacts): host facts, the installed
+  software list and posture results, to the one episki origin you enrolled with, over HTTPS.
 - **No remote actions.** Remediation, if it ever ships, will be off by
   default, approval-gated, signed, and blockable by local policy
   ([docs/protocol.md](docs/protocol.md#future-tasks-not-in-v1)).
@@ -34,10 +34,14 @@ install on your fleet.
 | IP and MAC addresses (loopback / link-local dropped) | `interface_addresses`, `interface_details` | every check-in |
 | installed software: name, version, publisher, install date | `apps` (macOS), `programs` (Windows), `deb_packages` / `rpm_packages` (Linux) | every 6 h |
 | sensor and osquery versions | the binaries | every check-in |
+| posture results (status, details, facts such as a timeout or an admin count) | the posture queries, evaluated on the host | hourly |
 
-Posture queries in the pack (disk encryption, screen lock, firewall) run on
-the host, but in v1 only their row counts are kept locally; nothing about them
-is sent until episki accepts posture results.
+It also reports **posture**: disk encryption, screen lock, antivirus / EDR,
+password manager, automatic OS updates, firewall and local administrator
+accounts, each as one result (pass, fail, not applicable, or error) with a
+sentence of details and a few observed facts, every hour. The query rows stay
+on the host. Which checks run on which OS, and exactly what each reads, is in
+[docs/protocol.md](docs/protocol.md#posture-checks).
 
 ## Install
 

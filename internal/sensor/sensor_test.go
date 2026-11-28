@@ -13,6 +13,7 @@ import (
 	"github.com/episki/sensor/internal/fakecore"
 	"github.com/episki/sensor/internal/hostfacts"
 	"github.com/episki/sensor/internal/osquery"
+	"github.com/episki/sensor/internal/posture"
 	"github.com/episki/sensor/internal/protocol"
 )
 
@@ -480,6 +481,116 @@ func TestBackoffJitterBounds(t *testing.T) {
 	b.Reset()
 	if b.Failures() != 0 {
 		t.Fatal("reset")
+	}
+}
+
+// Posture results (EAOS-317) go out after a successful check-in, one per
+// check this sensor evaluates, on the check-in cadence when a posture query
+// has run.
+func TestPostureResultsSentAfterCheckin(t *testing.T) {
+	h := newHarness(t)
+	s := New(h.deps)
+	ctx := context.Background()
+
+	s.Cycle(ctx)
+	reports := h.core.ResultReports()
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want 1", len(reports))
+	}
+	if reports[0].PolicyVersion == "" {
+		t.Fatal("policy_version not sent")
+	}
+	got := map[string]string{}
+	for _, r := range reports[0].Results {
+		got[r.CheckID] = r.Status
+	}
+	for _, c := range posture.SensorChecks() {
+		if _, ok := got[c.ID]; !ok {
+			t.Errorf("no result for %s", c.ID)
+		}
+	}
+	if _, ok := got["os_supported"]; ok {
+		t.Error("os_supported is the server's to decide")
+	}
+
+	// Nothing ran since: no report. An hour later the posture queries are due
+	// again, and so is a report.
+	h.now = h.now.Add(15 * time.Minute)
+	s.Cycle(ctx)
+	if n := len(h.core.ResultReports()); n != 1 {
+		t.Fatalf("reports after a quiet cycle = %d, want 1", n)
+	}
+	h.now = h.now.Add(time.Hour)
+	s.Cycle(ctx)
+	if n := len(h.core.ResultReports()); n != 2 {
+		t.Fatalf("reports after an hour = %d, want 2", n)
+	}
+	s.SaveState()
+	st, err := LoadState(h.deps.StateDir)
+	if err != nil || st.LastResultsAt.IsZero() || len(st.LastResultsCounts) == 0 {
+		t.Fatalf("state = %+v, %v", st, err)
+	}
+}
+
+func TestFailedPostureQueryIsReportedAsAnError(t *testing.T) {
+	h := newHarness(t)
+	h.runner.fail = map[string]error{"user_groups": errors.New("osqueryi timed out")}
+	s := New(h.deps)
+	s.Cycle(context.Background())
+	reports := h.core.ResultReports()
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d", len(reports))
+	}
+	for _, r := range reports[0].Results {
+		if r.CheckID != "local_admins" {
+			continue
+		}
+		if r.Status != posture.Error || r.Details == nil || !strings.Contains(*r.Details, "user_groups") {
+			t.Fatalf("local_admins = %+v", r)
+		}
+		return
+	}
+	t.Fatal("no local_admins result")
+}
+
+func TestWithoutOsqueryEveryApplicableCheckIsAnError(t *testing.T) {
+	h := newHarness(t)
+	h.runner.unavail = true
+	s := New(h.deps)
+	s.Cycle(context.Background())
+	reports := h.core.ResultReports()
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d", len(reports))
+	}
+	for _, r := range reports[0].Results {
+		if r.Status != posture.Error && r.Status != posture.NA {
+			t.Fatalf("%s = %s without osquery", r.CheckID, r.Status)
+		}
+	}
+}
+
+func TestOlderServerWithoutResultsIsAskedAgainOnlyAfterAConfigChange(t *testing.T) {
+	h := newHarness(t)
+	h.core.SetResultsNotImplemented(true)
+	s := New(h.deps)
+	ctx := context.Background()
+	s.Cycle(ctx)
+	if !s.resultsUnsupported || !s.state.ResultsUnsupported || s.state.LastError != "" {
+		t.Fatalf("501 must stop results without failing the cycle: %+v", s.state)
+	}
+	h.core.SetResultsNotImplemented(false)
+	h.now = h.now.Add(2 * time.Hour)
+	s.Cycle(ctx)
+	if n := len(h.core.ResultReports()); n != 0 {
+		t.Fatalf("results sent to a server that refused them: %d", n)
+	}
+	// The server's policy changes (it upgraded): config is refetched and
+	// results are tried again.
+	s.cfg = nil
+	h.now = h.now.Add(time.Minute)
+	s.Cycle(ctx)
+	if n := len(h.core.ResultReports()); n != 1 {
+		t.Fatalf("results after a config change = %d, want 1", n)
 	}
 }
 

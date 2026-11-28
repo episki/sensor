@@ -146,6 +146,18 @@ func (c *Client) Checkin(ctx context.Context, secret string, req CheckinRequest)
 	return &out, nil
 }
 
+// Results reports posture check results. At most MaxResults per call.
+func (c *Client) Results(ctx context.Context, secret string, req ResultsRequest) (*ResultsResponse, error) {
+	if len(req.Results) == 0 || len(req.Results) > MaxResults {
+		return nil, errors.New("results must hold 1 to 500 entries")
+	}
+	var out ResultsResponse
+	if err := c.do(ctx, http.MethodPost, "/results", secret, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Rotate replaces the sensor's secret with next, which the caller generated
 // (NewSensorSecret) and saved before calling. It may be authenticated by the
 // current secret, or — to confirm a rotation whose response was lost — by the

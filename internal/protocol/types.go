@@ -21,6 +21,9 @@ const (
 	MaxPublisher     = 200
 	// MaxCheckinBytes is the server's declared check-in body cap (4 MiB).
 	MaxCheckinBytes = 4 * 1024 * 1024
+	// MaxResults and MaxResultDetails bound a POST /results body.
+	MaxResults       = 500
+	MaxResultDetails = 4000
 )
 
 // OS families the server accepts in host.os_family.
@@ -125,4 +128,33 @@ type RotateResponse struct {
 	Secret             string `json:"secret,omitempty"`
 	RotatedAt          string `json:"rotated_at"`
 	PreviousValidUntil string `json:"previous_valid_until"`
+}
+
+// CheckResult is one posture check's outcome (POST /results). Status is
+// pass, fail, na or error; Observed carries the facts the server holds to the
+// workspace's thresholds (timeout_seconds, admin_count, third_party_count) and
+// a few it shows a reader (products, admins).
+type CheckResult struct {
+	CheckID    string         `json:"check_id"`
+	Status     string         `json:"status"`
+	Details    *string        `json:"details,omitempty"`
+	Observed   map[string]any `json:"observed,omitempty"`
+	ObservedAt string         `json:"observed_at,omitempty"` // RFC 3339
+}
+
+// ResultsRequest is the body of POST /results.
+type ResultsRequest struct {
+	Results       []CheckResult `json:"results"`
+	PolicyVersion string        `json:"policy_version,omitempty"`
+}
+
+// ResultsResponse is what POST /results returns. Ignored names check ids the
+// server does not know (a newer sensor against an older server); they were
+// not stored.
+type ResultsResponse struct {
+	OK       bool     `json:"ok"`
+	AssetID  string   `json:"asset_id"`
+	Accepted int      `json:"accepted"`
+	Skipped  int      `json:"skipped"`
+	Ignored  []string `json:"ignored"`
 }
