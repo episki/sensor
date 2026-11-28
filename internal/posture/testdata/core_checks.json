@@ -1,0 +1,118 @@
+[
+  {
+    "id": "disk_encryption",
+    "evaluated_by": "sensor",
+    "platforms": {
+      "darwin": [
+        "disk_encryption"
+      ],
+      "windows": [
+        "bitlocker_info"
+      ],
+      "linux": [
+        "disk_encryption_linux",
+        "mounts_linux"
+      ]
+    }
+  },
+  {
+    "id": "screen_lock",
+    "evaluated_by": "sensor",
+    "platforms": {
+      "darwin": [
+        "managed_policies",
+        "screenlock"
+      ]
+    }
+  },
+  {
+    "id": "antivirus",
+    "evaluated_by": "sensor",
+    "platforms": {
+      "darwin": [
+        "processes",
+        "xprotect_meta"
+      ],
+      "windows": [
+        "windows_security_products"
+      ],
+      "linux": [
+        "processes_linux"
+      ]
+    }
+  },
+  {
+    "id": "password_manager",
+    "evaluated_by": "sensor",
+    "platforms": {
+      "darwin": [
+        "apps"
+      ],
+      "windows": [
+        "programs"
+      ],
+      "linux": [
+        "deb_packages",
+        "rpm_packages"
+      ]
+    }
+  },
+  {
+    "id": "os_supported",
+    "evaluated_by": "server",
+    "platforms": {
+      "darwin": [],
+      "windows": [],
+      "linux": []
+    }
+  },
+  {
+    "id": "os_updates",
+    "evaluated_by": "sensor",
+    "platforms": {
+      "darwin": [
+        "managed_policies",
+        "software_update_prefs"
+      ],
+      "windows": [
+        "windows_security_center"
+      ]
+    }
+  },
+  {
+    "id": "firewall",
+    "evaluated_by": "sensor",
+    "platforms": {
+      "darwin": [
+        "alf"
+      ],
+      "windows": [
+        "windows_security_center"
+      ],
+      "linux": [
+        "iptables"
+      ]
+    }
+  },
+  {
+    "id": "local_admins",
+    "evaluated_by": "sensor",
+    "platforms": {
+      "darwin": [
+        "users",
+        "groups",
+        "user_groups"
+      ],
+      "windows": [
+        "users",
+        "groups",
+        "user_groups"
+      ],
+      "linux": [
+        "users",
+        "groups",
+        "user_groups"
+      ]
+    }
+  }
+]

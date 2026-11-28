@@ -19,6 +19,7 @@ import (
 	"github.com/episki/sensor/internal/creds"
 	"github.com/episki/sensor/internal/hostfacts"
 	"github.com/episki/sensor/internal/osquery"
+	"github.com/episki/sensor/internal/posture"
 	"github.com/episki/sensor/internal/protocol"
 	"github.com/episki/sensor/internal/sqlguard"
 	"github.com/episki/sensor/internal/version"
@@ -41,6 +42,10 @@ const (
 	rotateRetryWait    = time.Hour
 	backoffBase        = 10 * time.Second
 	backoffMax         = 30 * time.Minute
+	// resultsInterval: posture results are sent when a posture query has run
+	// since the last report, and at least this often otherwise, so the server
+	// sees a device whose queries keep failing as current rather than silent.
+	resultsInterval = time.Hour
 )
 
 // Deps are the sensor's collaborators.
@@ -90,8 +95,12 @@ type Sensor struct {
 	queryState     map[string]*QueryState
 	softwareDirty  bool
 	unsaved        bool // rotated secret not yet persisted
-	nextRotateTry  time.Time
-	state          State
+	// Posture results (EAOS-317).
+	postureDirty       bool
+	lastResultsAt      time.Time
+	resultsUnsupported bool
+	nextRotateTry      time.Time
+	state              State
 }
 
 // New builds a sensor.
@@ -166,6 +175,7 @@ func (s *Sensor) Cycle(ctx context.Context) time.Duration {
 	s.backoff.Reset()
 	s.state.CredentialsRejected = false
 	s.state.LastError = ""
+	s.maybeReportResults(ctx)
 	if resp.PolicyVersion != "" && s.cfg != nil && resp.PolicyVersion != s.cfg.PolicyVersion {
 		s.d.Log.Info("server policy changed; refetching config", "policy_version", resp.PolicyVersion)
 		s.cfg = nil
@@ -337,6 +347,9 @@ func (s *Sensor) fetchConfig(ctx context.Context) error {
 	}
 	s.cfg = cfg
 	s.state.PolicyVersion = cfg.PolicyVersion
+	// A new config may come with a server that now takes results.
+	s.resultsUnsupported, s.state.ResultsUnsupported = false, false
+	s.postureDirty = true
 	if err := writeJSON(s.d.StateDir, configFile, cfg); err != nil {
 		s.d.Log.Debug("could not cache server config", "err", err)
 	}
@@ -461,6 +474,10 @@ func (s *Sensor) runDueQueries(ctx context.Context) {
 		}
 		rows, err := s.d.Runner.Run(ctx, q.Query)
 		qs.LastRun = now
+		isPosture := posture.IsPostureQuery(hostfacts.OsqueryPlatform(), q.Name)
+		if isPosture {
+			s.postureDirty = true
+		}
 		if err != nil {
 			qs.Error = err.Error()
 			delete(s.lastRun, q.Name) // retry next cycle
@@ -469,6 +486,9 @@ func (s *Sensor) runDueQueries(ctx context.Context) {
 		}
 		s.lastRun[q.Name] = now
 		qs.Error, qs.Rows = "", len(rows)
+		if isPosture {
+			s.results[q.Name] = rows
+		}
 		if feedsCheckin(q.Name) {
 			s.results[q.Name] = rows
 			if hostfacts.IsSoftwareQuery(q.Name) {
@@ -586,3 +606,120 @@ func (s *Sensor) saveState() {
 
 // SaveState writes the status file (tests and the CLI's one-shot paths).
 func (s *Sensor) SaveState() { s.saveState() }
+
+// postureInputs is what the posture evaluator needs about each query a check
+// reads on this platform: the latest rows, or why there are none. A query the
+// server's schedule does not carry is left out (the check reports an error
+// naming it).
+func (s *Sensor) postureInputs(platform string) posture.Inputs {
+	scheduled := map[string]bool{}
+	for _, q := range s.cfg.Osquery.Schedule {
+		if hostfacts.PlatformMatches(q.Platform) {
+			scheduled[q.Name] = true
+		}
+	}
+	in := posture.Inputs{}
+	for _, name := range posture.QueriesFor(platform) {
+		if !scheduled[name] {
+			continue
+		}
+		q := posture.Query{}
+		qs := s.queryState[name]
+		switch {
+		case qs != nil && qs.Refused != "":
+			q.Err = "refused by the local guard: " + qs.Refused
+		case qs != nil && qs.Skipped != "":
+			q.Err = qs.Skipped
+		case qs != nil && qs.Error != "":
+			q.Err = qs.Error
+		}
+		if rows, ok := s.results[name]; ok && q.Err == "" {
+			q.Rows, q.Ran, q.At = rows, true, s.lastRun[name]
+		}
+		in[name] = q
+	}
+	return in
+}
+
+// maybeReportResults evaluates the posture checks and posts them, when a
+// posture query ran since the last report or resultsInterval has passed. It
+// never fails the cycle: the check-in already succeeded, and a report that
+// does not go out is retried on the next cycle.
+func (s *Sensor) maybeReportResults(ctx context.Context) {
+	if s.cfg == nil || s.resultsUnsupported {
+		return
+	}
+	now := s.d.Now()
+	if !s.postureDirty && !s.lastResultsAt.IsZero() && now.Sub(s.lastResultsAt) < resultsInterval {
+		return
+	}
+	platform := hostfacts.OsqueryPlatform()
+	evaluated := posture.Evaluate(platform, s.postureInputs(platform), now)
+	if len(evaluated) == 0 {
+		return
+	}
+	req := protocol.ResultsRequest{PolicyVersion: s.cfg.PolicyVersion}
+	counts := map[string]int{}
+	for _, r := range evaluated {
+		item := protocol.CheckResult{CheckID: r.CheckID, Status: r.Status, Observed: cleanObserved(r.Observed)}
+		if r.Details != "" {
+			d := r.Details
+			if len(d) > protocol.MaxResultDetails {
+				d = d[:protocol.MaxResultDetails]
+			}
+			item.Details = &d
+		}
+		if !r.ObservedAt.IsZero() {
+			item.ObservedAt = r.ObservedAt.UTC().Format(time.RFC3339)
+		}
+		req.Results = append(req.Results, item)
+		counts[r.Status]++
+	}
+	var resp *protocol.ResultsResponse
+	err := s.withAuth(func(secret string) error {
+		var e error
+		resp, e = s.client.Results(ctx, secret, req)
+		return e
+	})
+	switch {
+	case err == nil:
+		s.postureDirty, s.lastResultsAt = false, now
+		s.state.LastResultsAt, s.state.LastResultsCounts = now, counts
+		if len(resp.Ignored) > 0 {
+			s.d.Log.Info("the server does not know some posture checks this sensor reports", "ignored", resp.Ignored)
+		}
+		s.d.Log.Info("posture results sent", "accepted", resp.Accepted, "pass", counts[posture.Pass], "fail", counts[posture.Fail], "error", counts[posture.Error])
+	case protocol.IsResultsNotImplemented(err):
+		// An older server. Asked again when its config changes.
+		s.resultsUnsupported, s.state.ResultsUnsupported = true, true
+		s.d.Log.Info("the server does not accept posture results yet; not sending them until its config changes")
+	default:
+		s.d.Log.Warn("posture results not sent; retrying next cycle", "err", err)
+	}
+}
+
+// cleanObserved drops facts the server would refuse (nulls, nested objects):
+// it takes numbers, booleans, strings and string lists.
+func cleanObserved(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := map[string]any{}
+	for k, v := range in {
+		switch t := v.(type) {
+		case string:
+			if len(t) > 200 {
+				t = t[:200]
+			}
+			out[k] = t
+		case bool, int, int64, float64:
+			out[k] = t
+		case []string:
+			out[k] = t
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}

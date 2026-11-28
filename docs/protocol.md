@@ -53,7 +53,7 @@ The sensor branches on the HTTP status and, where present, `data.code`:
 | 409 | `sensor_rotate_requires_current_secret` | `/rotate` authenticated by the previous secret naming a `next_secret` that is not the current one, or a concurrent rotation won | discard the pending secret, log, retry rotation in an hour |
 | 413 | `sensor_payload_too_large` | check-in body over 4 MiB | resend this check-in **without** `software` (heartbeat); try the snapshot again when the software queries next run |
 | 429 | – | enroll rate limit (20/min per IP) | enroll retries with backoff |
-| 501 | `sensor_results_not_implemented` | `/results` until EAOS-317 | the sensor does not call `/results` in v1 |
+| 501 | `sensor_results_not_implemented` | `/results` on a server from before EAOS-317 | stop sending results; try again after the server's `policy_version` changes |
 | 5xx / network | – | – | exponential backoff with jitter (10 s doubling to 30 min) |
 
 ## Routes
@@ -208,17 +208,66 @@ Because every secret the server might consider current is on disk before the
 server hears of it, no interruption leaves the sensor without a working
 secret.
 
-### `POST /api/sensor/v1/results` (not used in v1)
+### `POST /api/sensor/v1/results`
+
+Posture check results (EAOS-317), sent after a successful check-in whenever a
+posture query has run since the last report, and at least hourly.
 
 ```json
-{ "results": [ { "check_id": "disk.encryption", "status": "pass|fail|na",
-                 "details": "…", "observed_at": "RFC 3339" } ],
-  "policy_version": "…" }
+{ "results": [
+    { "check_id": "disk_encryption", "status": "fail",
+      "details": "FileVault is off.", "observed": { "filevault": "off" },
+      "observed_at": "2026-11-28T12:00:00Z" },
+    { "check_id": "screen_lock", "status": "pass",
+      "observed": { "lock_enabled": true, "timeout_seconds": 605, "managed": true },
+      "observed_at": "2026-11-28T12:00:00Z" }
+  ],
+  "policy_version": "episki-baseline-…" }
 ```
 
-Answers `501 sensor_results_not_implemented` until EAOS-317. The sensor does
-not call it; posture queries in the pack run and only their row counts are
-kept locally.
+- One result per check the sensor evaluates (see *Posture checks* below),
+  every time: a check the OS does not support is `na`; a check whose queries
+  have not all run successfully (osquery missing, a query failed or was
+  refused by the local guard, not in the schedule) is `error`.
+- `status` is `pass`, `fail`, `na` or `error`. `details` ≤ 4000 characters.
+  `observed` is a flat object of at most 32 facts: numbers, booleans, strings
+  (≤ 200) and string lists (≤ 50 items). `observed_at` is when the rows the
+  check read were collected. At most 500 results.
+- The server applies the workspace's thresholds to the facts, not the sensor:
+  `screen_lock` needs `timeout_seconds`, `local_admins` `admin_count`,
+  `antivirus` `third_party_count`. A `pass` without its fact is stored as an
+  `error`, so the sensor reports `error` itself when it cannot read the fact.
+- An `error` never clears a failure on the server: the device keeps its last
+  conclusive result, and its finding stays open, until a check passes.
+
+Response `200`:
+
+```json
+{ "ok": true, "asset_id": "uuid", "accepted": 7, "skipped": 0, "ignored": [] }
+```
+
+`ignored` names check ids the server does not know (a newer sensor against an
+older server); they are not stored. `skipped` counts results older than what
+the server already holds. A 409 `sensor_asset_missing` means the sensor must
+check in first.
+
+#### Posture checks
+
+The list is episki core's (`shared/utils/endpointPosture.ts`); this repo
+mirrors it in `internal/posture` and pins it with
+`internal/posture/testdata/core_checks.json`, a copy of core's
+`tests/fixtures/endpointPostureChecks.json`.
+
+| check_id | macOS | Windows | Linux |
+|---|---|---|---|
+| `disk_encryption` | `disk_encryption` (FileVault on) | `bitlocker_info` (protection on for C:) | `disk_encryption_linux` + `mounts_linux` (root on an encrypted device, LVM on LUKS included) |
+| `screen_lock` | `managed_policies` + `screenlock` (MDM profile: password required, idle time + delay as `timeout_seconds`) | na | na |
+| `antivirus` | `processes` + `xprotect_meta` (a known AV/EDR process, or XProtect as built-in) | `windows_security_products` (an antivirus product On) | `processes_linux` (a known AV/EDR process) |
+| `password_manager` | `apps` | `programs` | `deb_packages` + `rpm_packages` |
+| `os_updates` | `managed_policies` + `software_update_prefs` (automatic check and security updates on) | `windows_security_center` (`autoupdate` Good) | na |
+| `firewall` | `alf` (global_state 1 or 2) | `windows_security_center` (`firewall` Good) | `iptables` (INPUT drops by default or filters) |
+| `local_admins` | `users` + `groups` + `user_groups` (members of admin, minus root and `_` service accounts) | same (Administrators, minus the built-in RID 500 account) | same (sudo / wheel / admin, minus root) |
+| `os_supported` | decided by the server from its end-of-life data; the sensor never reports it | | |
 
 ### `POST /api/sensor/v1/files/prepare` and `/files/complete` (not used in v1)
 
@@ -265,7 +314,6 @@ Unknown optional fields are omitted, never sent empty.
 1. **`files/prepare` upload URL.** The server will return `upload_url` (the
    signed Storage URL) from `files/prepare`; the sensor's files client
    (EAOS-318) will PUT the bytes there.
-2. **Mapping pack queries to `results.check_id`** is defined with EAOS-317.
 
 ## Future: tasks (not in v1)
 

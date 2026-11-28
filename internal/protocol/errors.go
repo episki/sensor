@@ -92,6 +92,13 @@ func IsNotFound(err error) bool {
 	return ok && e.Status == http.StatusNotFound
 }
 
+// IsResultsNotImplemented: the server predates posture results (EAOS-317)
+// and answers POST /results with 501.
+func IsResultsNotImplemented(err error) bool {
+	e, ok := asAPIError(err)
+	return ok && e.Status == http.StatusNotImplemented
+}
+
 // IsRotateRequiresCurrent: rotate was authenticated by the previous secret and
 // did not name the secret that is now current (or a concurrent rotation won).
 func IsRotateRequiresCurrent(err error) bool {
