@@ -1,0 +1,13 @@
+episki-sensor is reporting cluster "{{ .Values.cluster.name }}" to {{ .Values.episki.url }}.
+
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "episki-sensor.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "episki-sensor.fullname" . }} -- episki-sensor status
+
+The cluster appears in episki under Assets once the first check-in lands
+(within a minute), its nodes and workloads as its children.
+{{- if not .Values.persistence.enabled }}
+
+persistence.enabled is false: a rescheduled pod enrolls again with the token,
+so keep the token valid (episki tokens expire within 30 days) and give it
+enough uses. See the chart README, "Credentials".
+{{- end }}

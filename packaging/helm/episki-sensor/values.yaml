@@ -1,0 +1,67 @@
+# episki in-cluster sensor (`episki-sensor k8s`). One release per cluster.
+
+episki:
+  # Required. Your episki origin, https only, e.g. https://app.episki.com
+  url: ""
+
+cluster:
+  # Required. The cluster's name in episki (Kubernetes has no name for its
+  # own cluster). Becomes the cluster asset's name.
+  name: ""
+  # Optional. The EKS cluster ARN (arn:aws:eks:<region>:<account>:cluster/<name>)
+  # or AKS resource id (/subscriptions/.../managedClusters/<name>). With it the
+  # cluster merges with the asset episki's cloud sync found, and EKS / AKS
+  # nodes with their instances.
+  cloudResourceId: ""
+
+enrollment:
+  # Name of an existing Secret holding the enrollment token (epe_...), created
+  # in episki under Assets > Sensors. Preferred: the token never passes
+  # through Helm values.
+  existingSecret: ""
+  # Key of the token in that Secret.
+  existingSecretKey: token
+  # Or the token itself; the chart then creates the Secret. Ignored when
+  # existingSecret is set.
+  token: ""
+
+# Where the sensor keeps its credentials (its own secret, rotated daily).
+# With persistence the credentials survive pod restarts and rescheduling;
+# without it (an emptyDir) a new pod enrolls again with the token, which
+# must then still be valid. See the chart README, "Credentials".
+persistence:
+  enabled: true
+  # Use this claim instead of creating one.
+  existingClaim: ""
+  # Empty: the cluster's default StorageClass.
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  size: 1Gi
+
+image:
+  repository: ghcr.io/episki/sensor
+  # Empty: the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+serviceAccount:
+  # Annotations for the sensor's ServiceAccount (it needs no cloud identity).
+  annotations: {}
+
+logLevel: info
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 512Mi
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""

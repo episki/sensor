@@ -146,6 +146,27 @@ func (c *Client) Checkin(ctx context.Context, secret string, req CheckinRequest)
 	return &out, nil
 }
 
+// Cluster sends a cluster sensor's full node and workload sets. Like
+// Checkin, a body over MaxClusterBytes is not sent but reported as the 413
+// the server would return.
+func (c *Client) Cluster(ctx context.Context, secret string, req ClusterReport) (*ClusterReportResponse, error) {
+	if len(req.Nodes) > MaxNodes || len(req.Workloads) > MaxWorkloads {
+		return nil, fmt.Errorf("cluster report over the server's caps (%d nodes, %d workloads)", MaxNodes, MaxWorkloads)
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > MaxClusterBytes {
+		return nil, &APIError{Status: http.StatusRequestEntityTooLarge, Message: "Payload too large (client-side)", Code: CodePayloadTooLarge}
+	}
+	var out ClusterReportResponse
+	if err := c.doRaw(ctx, http.MethodPost, "/cluster", secret, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Results reports posture check results. At most MaxResults per call.
 func (c *Client) Results(ctx context.Context, secret string, req ResultsRequest) (*ResultsResponse, error) {
 	if len(req.Results) == 0 || len(req.Results) > MaxResults {

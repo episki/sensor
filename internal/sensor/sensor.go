@@ -73,6 +73,20 @@ type Deps struct {
 	// CollectionBudget bounds one cycle's file collection (zero:
 	// DefaultCollectionBudget).
 	CollectionBudget time.Duration
+	// DockerRunning reports whether a Docker daemon answers on this host
+	// (nil: DockerRunning, the default socket). osquery's docker tables
+	// return no rows, not an error, when there is no daemon, so without this
+	// a host without Docker would send an empty container list, which marks
+	// every container it ever reported stale.
+	DockerRunning func() bool
+	// Cluster, when set, makes this an in-cluster sensor (`episki-sensor
+	// k8s`): the cluster is the asset, osquery and file collection are not
+	// used, and each cycle also posts the node and workload sets
+	// (cluster.go).
+	Cluster ClusterSource
+	// ClusterEnroll is how a cluster sensor without credentials enrolls
+	// itself (nil: it waits, like a host sensor).
+	ClusterEnroll *ClusterEnrollment
 }
 
 func (d *Deps) fill() {
@@ -94,6 +108,9 @@ func (d *Deps) fill() {
 	if d.CollectFS == nil {
 		d.CollectFS = collect.NewOSFS("")
 	}
+	if d.DockerRunning == nil {
+		d.DockerRunning = DockerRunning
+	}
 }
 
 // Sensor holds the loop's in-memory state.
@@ -109,7 +126,10 @@ type Sensor struct {
 	lastRun        map[string]time.Time
 	queryState     map[string]*QueryState
 	softwareDirty  bool
-	unsaved        bool // rotated secret not yet persisted
+	// containersDirty: the Docker container query ran successfully since the
+	// last check-in that carried containers.
+	containersDirty bool
+	unsaved         bool // rotated secret not yet persisted
 	// Posture results (EAOS-317).
 	postureDirty       bool
 	lastResultsAt      time.Time
@@ -117,6 +137,9 @@ type Sensor struct {
 	nextRotateTry      time.Time
 	state              State
 	collections        map[string]*CollectionState // nil until seeded from state
+	// Cluster mode (cluster.go).
+	nextClusterTry time.Time
+	nextEnrollTry  time.Time
 }
 
 // New builds a sensor.
@@ -161,6 +184,9 @@ func (s *Sensor) safeCycle(ctx context.Context) (wait time.Duration) {
 
 // Cycle performs one cycle and returns how long to wait before the next.
 func (s *Sensor) Cycle(ctx context.Context) time.Duration {
+	if s.d.Cluster != nil {
+		return s.clusterCycle(ctx)
+	}
 	if err := s.ensureCreds(); err != nil {
 		if errors.Is(err, creds.ErrNotEnrolled) {
 			s.d.Log.Warn("not enrolled; waiting for credentials", "store", s.d.Store.Location())
@@ -310,8 +336,8 @@ func (s *Sensor) forgetIdentity() {
 	s.lastRun = map[string]time.Time{}
 	s.queryState = map[string]*QueryState{}
 	s.collections = map[string]*CollectionState{}
-	s.softwareDirty, s.unsaved = false, false
-	s.nextRotateTry = time.Time{}
+	s.softwareDirty, s.containersDirty, s.unsaved = false, false, false
+	s.nextRotateTry, s.nextClusterTry = time.Time{}, time.Time{}
 	s.backoff.Reset()
 	s.state.Server, s.state.SensorID, s.state.PolicyVersion = "", "", ""
 	s.state.CredentialsRejected = false
@@ -561,6 +587,9 @@ func (s *Sensor) runDueQueries(ctx context.Context) {
 			if hostfacts.IsSoftwareQuery(q.Name) {
 				s.softwareDirty = true
 			}
+			if hostfacts.IsDockerContainerQuery(q.Name) {
+				s.containersDirty = true
+			}
 		}
 	}
 	for name := range s.queryState {
@@ -577,7 +606,7 @@ func feedsCheckin(name string) bool {
 	case hostfacts.QSystemInfo, hostfacts.QOSVersion, hostfacts.QInterfaceAddresses, hostfacts.QInterfaceDetails:
 		return true
 	}
-	return hostfacts.IsSoftwareQuery(name)
+	return hostfacts.IsSoftwareQuery(name) || hostfacts.IsDockerQuery(name)
 }
 
 // softwareReady: every software query that applies here has a fresh,
@@ -606,6 +635,59 @@ func (s *Sensor) softwareReady() bool {
 	return found
 }
 
+// containersReady: the container query ran successfully since the last
+// container list went out, and every Docker query that applies here (the
+// ports query included) holds a fresh, successful result. Like the software
+// list, a container list replaces the full set server-side, so anything less
+// sends nothing.
+func (s *Sensor) containersReady() bool {
+	if !s.containersDirty || !s.osqueryOK() || s.cfg == nil {
+		return false
+	}
+	found := false
+	for _, q := range s.cfg.Osquery.Schedule {
+		if !hostfacts.IsDockerQuery(q.Name) || !hostfacts.PlatformMatches(q.Platform) {
+			continue
+		}
+		qs := s.queryState[q.Name]
+		if qs == nil || qs.Refused != "" || qs.Error != "" {
+			return false
+		}
+		if _, ok := s.results[q.Name]; !ok {
+			return false
+		}
+		if hostfacts.IsDockerContainerQuery(q.Name) {
+			found = true
+		}
+	}
+	return found
+}
+
+// containers builds the container list, or nil when none should be sent: no
+// Docker daemon answers (osquery then returns no rows, which must not read
+// as "every container is gone"), or the host has more than the server's cap.
+func (s *Sensor) containers() *[]protocol.ContainerItem {
+	if !s.d.DockerRunning() {
+		s.d.Log.Debug("docker query ran but no Docker daemon answers; not sending containers")
+		s.containersDirty = false
+		return nil
+	}
+	var crow, prow []osquery.Row
+	for _, name := range hostfacts.DockerContainerQueries {
+		crow = append(crow, s.results[name]...)
+	}
+	for _, name := range hostfacts.DockerPortQueries {
+		prow = append(prow, s.results[name]...)
+	}
+	items, ok := hostfacts.Containers(crow, prow)
+	if !ok {
+		s.d.Log.Warn("more Docker containers than the server accepts; not sending the container list", "limit", protocol.MaxContainers)
+		s.containersDirty = false
+		return nil
+	}
+	return &items
+}
+
 func strPtr(s string) *string { return &s }
 
 func (s *Sensor) checkin(ctx context.Context) (*protocol.CheckinResponse, error) {
@@ -627,21 +709,19 @@ func (s *Sensor) checkin(ctx context.Context) (*protocol.CheckinResponse, error)
 		}
 		req.Software = &sw
 	}
-
-	var resp *protocol.CheckinResponse
-	send := func() error {
-		return s.withAuth(func(secret string) error {
-			var e error
-			resp, e = s.client.Checkin(ctx, secret, req)
-			return e
-		})
+	if s.containersReady() {
+		req.Containers = s.containers()
 	}
-	err := send()
-	if err != nil && sending && protocol.IsPayloadTooLarge(err) {
-		s.d.Log.Warn("check-in too large for the server; checking in without the software list this time", "software", len(*req.Software))
-		req.Software, sending = nil, false
-		s.softwareDirty = false // try again when the software queries next run
-		err = send()
+	sendingContainers := req.Containers != nil
+
+	resp, err := s.sendCheckin(ctx, req)
+	if err != nil && (sending || sendingContainers) && protocol.IsPayloadTooLarge(err) {
+		s.d.Log.Warn("check-in too large for the server; checking in without the software and container lists this time", "software", sending, "containers", sendingContainers)
+		req.Software, req.Containers = nil, nil
+		sending, sendingContainers = false, false
+		// Try again when the queries next run.
+		s.softwareDirty, s.containersDirty = false, false
+		resp, err = s.sendCheckin(ctx, req)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("check-in: %w", err)
@@ -653,8 +733,24 @@ func (s *Sensor) checkin(ctx context.Context) (*protocol.CheckinResponse, error)
 		s.state.LastSoftwareSentAt = now
 		s.state.LastSoftwareCount = len(*req.Software)
 	}
-	s.d.Log.Info("checked in", "software_sent", sending, "osquery", s.osqueryOK())
+	if sendingContainers {
+		s.containersDirty = false
+		s.state.LastContainersSentAt = now
+		s.state.LastContainerCount = len(*req.Containers)
+	}
+	s.d.Log.Info("checked in", "software_sent", sending, "containers_sent", sendingContainers, "osquery", s.osqueryOK())
 	return resp, nil
+}
+
+// sendCheckin posts one check-in under withAuth.
+func (s *Sensor) sendCheckin(ctx context.Context, req protocol.CheckinRequest) (*protocol.CheckinResponse, error) {
+	var resp *protocol.CheckinResponse
+	err := s.withAuth(func(secret string) error {
+		var e error
+		resp, e = s.client.Checkin(ctx, secret, req)
+		return e
+	})
+	return resp, err
 }
 
 func (s *Sensor) saveState() {

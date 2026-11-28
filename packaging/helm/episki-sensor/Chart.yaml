@@ -1,0 +1,16 @@
+apiVersion: v2
+name: episki-sensor
+description: >-
+  episki's in-cluster sensor: reports a Kubernetes cluster's version, nodes and
+  workloads to episki, read-only, with a ClusterRole that cannot read Secrets or
+  ConfigMaps.
+type: application
+# The chart's own version; bump on any template change.
+version: 0.1.0
+# The sensor release the chart deploys by default (image.tag overrides it).
+appVersion: "0.1.0"
+home: https://github.com/episki/sensor
+sources:
+  - https://github.com/episki/sensor
+license: Apache-2.0
+keywords: [episki, inventory, compliance, grc]

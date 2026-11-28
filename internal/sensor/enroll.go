@@ -21,9 +21,15 @@ type EnrollOptions struct {
 	AllowInsecureLocalhost bool
 	// Force replaces existing credentials.
 	Force bool
+	// Host, when set, is enrolled as is instead of this machine's facts
+	// (a cluster sensor enrolls the cluster).
+	Host *protocol.HostFacts
 }
 
 const enrollAttempts = 4
+
+// ErrTokenRefused means the server refused the enrollment token.
+var ErrTokenRefused = errors.New("the server refused the enrollment token (unknown, expired, revoked or used up)")
 
 // ErrAlreadyEnrolled means credentials exist and Force was not set.
 var ErrAlreadyEnrolled = errors.New("this host is already enrolled (use --force to replace its credentials, or uninstall-credentials first)")
@@ -45,6 +51,9 @@ func Enroll(ctx context.Context, o EnrollOptions, d Deps) (*creds.Credentials, e
 		return nil, fmt.Errorf("reading existing credentials: %w", err)
 	}
 
+	if o.Host != nil {
+		return enrollHost(ctx, o, d, origin, *o.Host, nil)
+	}
 	res := hostfacts.Results{}
 	var osqv *string
 	if d.Runner != nil && d.Runner.Available() == nil {
@@ -69,7 +78,15 @@ func Enroll(ctx context.Context, o EnrollOptions, d Deps) (*creds.Credentials, e
 		// in the credentials, so this host stays one asset across check-ins.
 		host.HardwareUUID = "episki-sensor-" + randomHex(16)
 	}
+	return enrollHost(ctx, o, d, origin, host, osqv)
+}
 
+// enrollHost trades the token and host facts for a sensor identity and
+// stores it.
+func enrollHost(ctx context.Context, o EnrollOptions, d Deps, origin string, host protocol.HostFacts, osqv *string) (*creds.Credentials, error) {
+	if host.HardwareUUID == "" {
+		return nil, errors.New("no hardware identity to enroll with")
+	}
 	req := protocol.EnrollRequest{
 		Token:          o.Token,
 		Host:           host,
@@ -78,6 +95,7 @@ func Enroll(ctx context.Context, o EnrollOptions, d Deps) (*creds.Credentials, e
 	}
 	client := d.NewClient(origin)
 	var resp *protocol.EnrollResponse
+	var err error
 	// Retry what retrying can fix (network, 429 from the per-IP enroll rate
 	// limit when a fleet enrolls at once, 5xx). A token failure is final.
 	for attempt := 0; ; attempt++ {
@@ -95,7 +113,7 @@ func Enroll(ctx context.Context, o EnrollOptions, d Deps) (*creds.Credentials, e
 	}
 	if err != nil {
 		if protocol.IsUnauthorized(err) {
-			return nil, errors.New("the server refused the enrollment token (unknown, expired, revoked or used up)")
+			return nil, ErrTokenRefused
 		}
 		if protocol.IsNotFound(err) {
 			return nil, errors.New("the server has no sensor API for this token's workspace (feature not enabled, or wrong server)")

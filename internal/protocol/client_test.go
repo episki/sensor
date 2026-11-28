@@ -2,6 +2,7 @@ package protocol_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -310,5 +311,39 @@ func TestResultsAgainstFakeCore(t *testing.T) {
 	core.SetResultsNotImplemented(true)
 	if _, err := c.Results(ctx, enr.Secret, protocol.ResultsRequest{Results: []protocol.CheckResult{{CheckID: "firewall", Status: "pass"}}}); !protocol.IsResultsNotImplemented(err) {
 		t.Fatalf("501 err = %v", err)
+	}
+}
+
+func TestClusterReportOversizeIs413WithoutSending(t *testing.T) {
+	core := fakecore.New(fakecore.NewToken())
+	defer core.Close()
+	c := protocol.NewClient(core.URL())
+	workloads := make([]protocol.ClusterWorkload, protocol.MaxWorkloads)
+	for i := range workloads {
+		workloads[i] = protocol.ClusterWorkload{UID: strings.Repeat("0", 36), Kind: protocol.KindPod, Namespace: "default", Name: strings.Repeat("n", 253), Images: []string{strings.Repeat("i", 100)}}
+	}
+	_, err := c.Cluster(context.Background(), "eps_"+strings.Repeat("a", 43), protocol.ClusterReport{Nodes: []protocol.ClusterNode{}, Workloads: workloads})
+	if !protocol.IsPayloadTooLarge(err) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(core.ClusterSnapshot()) != 0 {
+		t.Fatal("oversized report was sent")
+	}
+	// Over the item caps it is refused before it is even marshalled.
+	_, err = c.Cluster(context.Background(), "eps_"+strings.Repeat("a", 43), protocol.ClusterReport{Nodes: make([]protocol.ClusterNode, protocol.MaxNodes+1)})
+	if err == nil {
+		t.Fatal("a report over the node cap was accepted")
+	}
+}
+
+func TestCheckinOmitsUnsetContainersAndCluster(t *testing.T) {
+	raw, err := json.Marshal(protocol.CheckinRequest{Host: host()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"containers", "cluster", "cloud_resource_id"} {
+		if strings.Contains(string(raw), `"`+k+`"`) {
+			t.Fatalf("%s present in a heartbeat: %s", k, raw)
+		}
 	}
 }

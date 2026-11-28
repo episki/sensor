@@ -6,7 +6,9 @@
 // POST /results (or, on request, the 501 a core from before EAOS-317 gave),
 // and file collection (EAOS-318): profiles in /config, the prepare / signed
 // upload / complete pair with unchanged detection per device and path, and
-// /collections run reports. Nitro's error JSON shape is reproduced.
+// /collections run reports, and EAOS-320: `containers` and `cluster` on
+// check-in, and POST /cluster with its bounds and the 409 for a sensor whose
+// asset is not a cluster. Nitro's error JSON shape is reproduced.
 package fakecore
 
 import (
@@ -40,6 +42,10 @@ type Sensor struct {
 	PreviousHash string
 	RotatedAt    time.Time
 	Revoked      bool
+	// Cluster: enrolled with host.hardware_type k8s_cluster, so its asset is
+	// a cluster and it may POST /cluster.
+	Cluster      bool
+	HardwareUUID string
 }
 
 // Checkin is what the fake recorded for one accepted check-in.
@@ -49,6 +55,20 @@ type Checkin struct {
 	// HasSoftware distinguishes a heartbeat (software absent) from a snapshot.
 	HasSoftware bool
 	Software    int
+	// HasContainers distinguishes containers untouched (absent) from a full
+	// set (present, even empty).
+	HasContainers bool
+	Containers    int
+	// Cluster is the check-in's cluster summary, nil when absent.
+	Cluster map[string]any
+}
+
+// ClusterReport is what the fake recorded for one accepted POST /cluster.
+type ClusterReport struct {
+	SensorID  string
+	Nodes     int
+	Workloads int
+	Body      map[string]any
 }
 
 // Core is the fake server.
@@ -91,6 +111,12 @@ type Core struct {
 	UploadStatus int
 	pending      map[string]*pendingUpload
 	evidence     int
+
+	// ClusterReports are the accepted POST /cluster bodies.
+	ClusterReports []ClusterReport
+	// ClusterRefusal, when set, is the status every POST /cluster answers
+	// (409 with sensor_not_cluster, 413 with sensor_payload_too_large).
+	ClusterRefusal int
 }
 
 // HeldFile is one collected file the fake has on record.
@@ -140,6 +166,7 @@ func New(token string) *Core {
 	mux.HandleFunc("PUT /storage/upload/{id}", c.storageUpload)
 	mux.HandleFunc("POST /api/sensor/v1/files/complete", c.filesComplete)
 	mux.HandleFunc("POST /api/sensor/v1/collections", c.collections)
+	mux.HandleFunc("POST /api/sensor/v1/cluster", c.cluster)
 	c.srv = httptest.NewServer(mux)
 	return c
 }
@@ -255,7 +282,15 @@ func (c *Core) enroll(w http.ResponseWriter, r *http.Request) {
 	c.seq++
 	id := "00000000-0000-4000-8000-" + leftPad(strconv.Itoa(c.seq), 12)
 	secret := "eps_" + randBody()
-	c.Sensors[id] = &Sensor{ID: id, SecretHash: digest(secret)}
+	host, _ := body["host"].(map[string]any)
+	hw, _ := host["hardware_uuid"].(string)
+	// Re-enrolling the same hardware retires the earlier sensor (sensor_enroll).
+	for _, prior := range c.Sensors {
+		if prior.HardwareUUID == hw && !prior.Revoked {
+			prior.Revoked = true
+		}
+	}
+	c.Sensors[id] = &Sensor{ID: id, SecretHash: digest(secret), Cluster: host["hardware_type"] == "k8s_cluster", HardwareUUID: hw}
 	c.Enrollments = append(c.Enrollments, body)
 	ok(w, map[string]any{
 		"sensor_id":  id,
@@ -332,6 +367,10 @@ var Pack = []map[string]any{
 	{"name": "users", "query": "SELECT * FROM users;", "interval": 3600, "platform": "all", "description": "Local accounts."},
 	{"name": "groups", "query": "SELECT * FROM groups;", "interval": 3600, "platform": "all", "description": "Local groups."},
 	{"name": "user_groups", "query": "SELECT * FROM user_groups;", "interval": 3600, "platform": "all", "description": "Group membership."},
+	{"name": "docker_containers", "query": "SELECT id, name, image, image_id, state, privileged, started_at FROM docker_containers;", "interval": 3600, "platform": "linux", "description": "Docker containers."},
+	{"name": "docker_containers_darwin", "query": "SELECT id, name, image, image_id, state, privileged, started_at FROM docker_containers;", "interval": 3600, "platform": "darwin", "description": "Docker Desktop containers."},
+	{"name": "docker_container_ports", "query": "SELECT id, type, port, host_ip, host_port FROM docker_container_ports;", "interval": 3600, "platform": "linux", "description": "Docker container ports."},
+	{"name": "docker_container_ports_darwin", "query": "SELECT id, type, port, host_ip, host_port FROM docker_container_ports;", "interval": 3600, "platform": "darwin", "description": "Docker Desktop container ports."},
 }
 
 // ExtraQueries are appended to the served schedule (tests add hostile ones).
@@ -374,15 +413,188 @@ func (c *Core) checkin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sw, has := body["software"].([]any)
-	c.Checkins = append(c.Checkins, Checkin{SensorID: s.ID, Body: body, HasSoftware: has, Software: len(sw)})
+	containers, hasContainers := body["containers"].([]any)
+	if field := invalidContainers(body); field != "" {
+		fail(w, 400, "Invalid request", map[string]any{"field": field})
+		return
+	}
+	cluster, _ := body["cluster"].(map[string]any)
+	if field := invalidSummary(body); field != "" {
+		fail(w, 400, "Invalid request", map[string]any{"field": field})
+		return
+	}
+	c.Checkins = append(c.Checkins, Checkin{
+		SensorID: s.ID, Body: body, HasSoftware: has, Software: len(sw),
+		HasContainers: hasContainers, Containers: len(containers), Cluster: cluster,
+	})
 	var count any
 	if has {
 		count = len(sw)
 	}
-	ok(w, map[string]any{
+	resp := map[string]any{
 		"ok": true, "asset_id": "asset", "software_count": count,
 		"next_checkin_seconds": 900, "policy_version": "episki-baseline-0123456789abcdef",
-	})
+	}
+	if hasContainers {
+		resp["container_count"] = len(containers)
+	}
+	ok(w, resp)
+}
+
+var (
+	containerIDRE = regexp.MustCompile(`^[0-9a-fA-F]{12,64}$`)
+	k8sUIDRE      = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
+	workloadKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true, "Job": true, "CronJob": true, "ReplicaSet": true, "Pod": true}
+)
+
+// invalidContainers mirrors containerItemSchema's shape checks: the field
+// path of the first problem, or "".
+func invalidContainers(body map[string]any) string {
+	raw, present := body["containers"]
+	if !present {
+		return ""
+	}
+	list, isList := raw.([]any)
+	if !isList || len(list) > 2000 {
+		return "containers"
+	}
+	for i, it := range list {
+		m, _ := it.(map[string]any)
+		id, _ := m["id"].(string)
+		if !containerIDRE.MatchString(id) {
+			return "containers." + strconv.Itoa(i) + ".id"
+		}
+		if p, has := m["privileged"]; has {
+			if _, isBool := p.(bool); !isBool {
+				return "containers." + strconv.Itoa(i) + ".privileged"
+			}
+		}
+		if ports, has := m["ports"]; has {
+			pl, isList := ports.([]any)
+			if !isList || len(pl) > 64 {
+				return "containers." + strconv.Itoa(i) + ".ports"
+			}
+			for _, p := range pl {
+				pm, _ := p.(map[string]any)
+				if n, isNum := pm["port"].(float64); !isNum || n < 0 || n > 65535 {
+					return "containers." + strconv.Itoa(i) + ".ports"
+				}
+			}
+		}
+		if _, has := m["network_mode"]; has {
+			return "containers." + strconv.Itoa(i) + ".network_mode (the sensor does not collect it)"
+		}
+	}
+	return ""
+}
+
+// invalidSummary mirrors clusterSummarySchema.
+func invalidSummary(body map[string]any) string {
+	raw, present := body["cluster"]
+	if !present {
+		return ""
+	}
+	m, isMap := raw.(map[string]any)
+	if !isMap {
+		return "cluster"
+	}
+	if v, _ := m["version"].(string); strings.TrimSpace(v) == "" || len(v) > 64 {
+		return "cluster.version"
+	}
+	for _, f := range []string{"node_count", "workload_count", "privileged_workloads", "host_network_workloads"} {
+		if n, isNum := m[f].(float64); !isNum || n < 0 {
+			return "cluster." + f
+		}
+	}
+	for f, max := range map[string]int{"namespaces_without_network_policy": 100, "cluster_admin_subjects": 100} {
+		l, isList := m[f].([]any)
+		if !isList || len(l) > max {
+			return "cluster." + f
+		}
+	}
+	return ""
+}
+
+// cluster mirrors POST /cluster (EAOS-320): only a cluster sensor may
+// report; the body's bounds are clusterReportBodySchema's.
+func (c *Core) cluster(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, _, okAuth := c.auth(w, r)
+	if !okAuth {
+		return
+	}
+	if r.ContentLength > c.MaxBody || c.ClusterRefusal == 413 {
+		fail(w, 413, "Payload too large", map[string]any{"code": "sensor_payload_too_large", "max_bytes": c.MaxBody})
+		return
+	}
+	var body map[string]any
+	if err := readJSON(r, &body); err != nil {
+		fail(w, 400, "Invalid request", nil)
+		return
+	}
+	if !s.Cluster || c.ClusterRefusal == 409 {
+		fail(w, 409, "This sensor is not a cluster sensor", map[string]any{"code": "sensor_not_cluster"})
+		return
+	}
+	nodes, nodesOK := body["nodes"].([]any)
+	workloads, workloadsOK := body["workloads"].([]any)
+	if !nodesOK || len(nodes) > 5000 {
+		fail(w, 400, "Invalid request", map[string]any{"field": "nodes"})
+		return
+	}
+	if !workloadsOK || len(workloads) > 15000 {
+		fail(w, 400, "Invalid request", map[string]any{"field": "workloads"})
+		return
+	}
+	for i, n := range nodes {
+		m, _ := n.(map[string]any)
+		uid, _ := m["uid"].(string)
+		name, _ := m["name"].(string)
+		ips, _ := m["internal_ips"].([]any)
+		if !k8sUIDRE.MatchString(uid) || strings.TrimSpace(name) == "" || len(ips) > 16 {
+			fail(w, 400, "Invalid request", map[string]any{"field": "nodes." + strconv.Itoa(i)})
+			return
+		}
+	}
+	for i, wl := range workloads {
+		m, _ := wl.(map[string]any)
+		uid, _ := m["uid"].(string)
+		kind, _ := m["kind"].(string)
+		ns, _ := m["namespace"].(string)
+		images, imagesOK := m["images"].([]any)
+		_, b1 := m["privileged"].(bool)
+		_, b2 := m["host_network"].(bool)
+		_, b3 := m["host_pid"].(bool)
+		_, b4 := m["host_ipc"].(bool)
+		if !k8sUIDRE.MatchString(uid) || !workloadKinds[kind] || strings.TrimSpace(ns) == "" || !imagesOK || len(images) > 50 || !(b1 && b2 && b3 && b4) {
+			fail(w, 400, "Invalid request", map[string]any{"field": "workloads." + strconv.Itoa(i)})
+			return
+		}
+	}
+	c.ClusterReports = append(c.ClusterReports, ClusterReport{SensorID: s.ID, Nodes: len(nodes), Workloads: len(workloads), Body: body})
+	ok(w, map[string]any{"ok": true, "nodes": len(nodes), "workloads": len(workloads), "stale": 0})
+}
+
+// ClusterSnapshot returns a copy of the accepted cluster reports.
+func (c *Core) ClusterSnapshot() []ClusterReport {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]ClusterReport(nil), c.ClusterReports...)
+}
+
+// SetClusterRefusal makes POST /cluster answer status (409 or 413; 0: normal).
+func (c *Core) SetClusterRefusal(status int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ClusterRefusal = status
+}
+
+// Enrolled returns a copy of the enrollment bodies.
+func (c *Core) Enrolled() []map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]map[string]any(nil), c.Enrollments...)
 }
 
 func (c *Core) rotate(w http.ResponseWriter, r *http.Request) {

@@ -20,6 +20,9 @@ const (
 	// CodeCollectionPathRefused: the server's own check of the path against
 	// the profile refused it (data.reason says why).
 	CodeCollectionPathRefused = "collection_path_refused"
+	// CodeSensorNotCluster: POST /cluster from a sensor whose asset is not a
+	// k8s_cluster.
+	CodeSensorNotCluster = "sensor_not_cluster"
 )
 
 // APIError is a non-2xx answer from the server.
@@ -131,6 +134,13 @@ func IsRetryable(err error) bool {
 		return true // transport error
 	}
 	return e.Status == http.StatusRequestTimeout || e.Status == http.StatusTooManyRequests || e.Status >= 500
+}
+
+// IsNotCluster: POST /cluster was refused because this sensor's asset is not
+// a Kubernetes cluster.
+func IsNotCluster(err error) bool {
+	e, ok := asAPIError(err)
+	return ok && e.Status == http.StatusConflict && e.Code == CodeSensorNotCluster
 }
 
 // IsCollectionProfileNotFound: the profile a collection names is gone.

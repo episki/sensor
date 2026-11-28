@@ -77,6 +77,19 @@ var (
 	deniedSubstrings = []string{"history", "cookies", "password", "credential", "secret"}
 )
 
+// deniedColumns are columns of otherwise allowed tables that hold secrets.
+// Like a denied table, the name refuses the query wherever it appears.
+var deniedColumns = map[string]string{
+	"env_variables": "docker_containers.env_variables holds container environments (tokens, passwords)",
+}
+
+// starDeniedTables are tables with a denied column, so `*` (which would
+// select it) is refused in any query that names them; their allowed columns
+// must be listed. `count(*)` is refused too: coarse on purpose.
+var starDeniedTables = map[string]string{
+	"docker_containers": "SELECT * would read env_variables; name the columns",
+}
+
 // deniedKeywords make a statement something other than a read.
 var deniedKeywords = map[string]bool{
 	"insert": true, "update": true, "delete": true, "create": true, "drop": true,
@@ -96,6 +109,20 @@ func DeniedTables() []string {
 	out := make([]string, 0, len(deniedTables))
 	for t, why := range deniedTables {
 		out = append(out, t+": "+why)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// DeniedColumns returns the column denylist and the tables `*` may not
+// select from, sorted, with reasons.
+func DeniedColumns() []string {
+	out := make([]string, 0, len(deniedColumns)+len(starDeniedTables))
+	for c, why := range deniedColumns {
+		out = append(out, "column "+c+": "+why)
+	}
+	for t, why := range starDeniedTables {
+		out = append(out, "* from "+t+": "+why)
 	}
 	sort.Strings(out)
 	return out
@@ -160,6 +187,9 @@ func Check(query string) error {
 	if len(toks) == 0 {
 		return fmt.Errorf("empty query")
 	}
+	if err := checkColumns(toks); err != nil {
+		return err
+	}
 	first := toks[0]
 	if first.kind != tokWord || (first.text != "select" && first.text != "with") {
 		return fmt.Errorf("query must start with SELECT or WITH")
@@ -203,6 +233,29 @@ func Check(query string) error {
 					return fmt.Errorf("table %q is denied on this host: %s", t.text, why)
 				}
 			}
+		}
+	}
+	return nil
+}
+
+// checkColumns refuses a denied column named anywhere, and `*` in a query
+// that names a table whose `*` would include one.
+func checkColumns(toks []token) error {
+	star := false
+	for _, t := range toks {
+		if t.kind == tokPunct && t.text == "*" {
+			star = true
+		}
+	}
+	for _, t := range toks {
+		if t.kind != tokWord && t.kind != tokQuotedIdent && t.kind != tokString {
+			continue
+		}
+		if why, ok := deniedColumns[t.text]; ok {
+			return fmt.Errorf("column %q is denied on this host: %s", t.text, why)
+		}
+		if why, ok := starDeniedTables[t.text]; ok && star {
+			return fmt.Errorf("table %q may not be read with *: %s", t.text, why)
 		}
 	}
 	return nil
