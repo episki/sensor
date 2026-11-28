@@ -7,9 +7,13 @@ name: CodeQL
 # episki core runs it. Use one or the other: default setup refuses to turn on
 # while this workflow uploads results, and this upload fails once it is on.
 #
-# The job is named `codeql (...)` on purpose: scripts/pr-ci-failures.sh leaves
-# CodeQL checks out of the autopilot's CI list, because
-# scripts/pr-code-scanning-alerts.sh reports their findings with locations.
+# The jobs are named `codeql (...)`, which is what the `main` ruleset requires.
+# A failed job (init, extraction or the SARIF upload broke) reaches the
+# autopilot through scripts/pr-ci-failures.sh like any CI failure; findings
+# reach it with locations through scripts/pr-code-scanning-alerts.sh, which
+# reads code scanning's own result check. pr-autopilot.yml runs on this
+# workflow's PR runs, failed or successful (a successful upload can still
+# carry findings).
 #
 # PUBLIC REPO: `pull_request`, not `pull_request_target`. A fork's PR is
 # analysed with a read-only token; GitHub accepts its SARIF for the PR ref.

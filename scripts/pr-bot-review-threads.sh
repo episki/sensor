@@ -57,11 +57,6 @@ REPO_SLUG="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
 OWNER="${REPO_SLUG%/*}"
 NAME="${REPO_SLUG#*/}"
 
-# PR Steward's login (the Claude GitHub App), matched exactly like the
-# reviewers (lowercased, any `[bot]` suffix removed) and, like them, only on a
-# Bot account: a user who registered `claude` gets no trust.
-STEWARD_LOGIN='claude'
-
 # shellcheck disable=SC2016 # GraphQL variables, not the shell's
 THREADS="$(
   gh api graphql -f query='
@@ -86,7 +81,7 @@ THREADS="$(
     -F owner="$OWNER" -F name="$NAME" -F num="$PR_NUMBER"
 )"
 
-jq --argjson bots "$REVIEW_BOT_LOGINS" --arg steward "$STEWARD_LOGIN" "$REVIEW_BOT_JQ"'
+jq --argjson bots "$REVIEW_BOT_LOGINS" "$REVIEW_BOT_JQ"'
   .data.repository.pullRequest.reviewThreads as $t
   | if $t.pageInfo.hasNextPage
     then error("more than 100 review threads; this script reads one page")
@@ -104,7 +99,7 @@ jq --argjson bots "$REVIEW_BOT_LOGINS" --arg steward "$STEWARD_LOGIN" "$REVIEW_B
         body: $c[0].body,
         author: $c[0].author.login,
         replies: [ $c[1:][]
-          | (.author | is_review_bot or (is_bot and review_login == $steward)) as $trusted
+          | (.author | is_trusted_author) as $trusted
           | { author: (.author.login? // "ghost"),
               body: (if $trusted then .body else null end),
               person: ($trusted | not) } ] } ]' <<< "$THREADS"

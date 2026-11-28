@@ -7,7 +7,8 @@
 # Ported from episki core's pr-autopilot.yml; see .github/CLAUDE.md.
 #
 # It reacts to THREE classes of problem on a PR:
-#   1. Failed CI gates        — gofmt / go vet / staticcheck / go test / build
+#   1. Failed CI gates        — gofmt / go vet / staticcheck / go test / build,
+#                               and the security and CodeQL workflows' jobs
 #   2. Open security alerts   — code scanning (CodeQL)
 #   3. AI review comments     — Copilot / AI Guardrails / code-quality bots
 #
@@ -16,14 +17,16 @@
 # This job runs PR code (`go test`) with ANTHROPIC_API_KEY and a PAT that can
 # push. On a public repository anyone can open a PR, so the rule is absolute:
 # FORK PRs ARE NEVER AUTOPILOTED. Three independent checks enforce it:
-#   - the `resolve` job's `if`: a `pull_request` or `ci` run must come from a
-#     head in this repository;
-#   - the `resolve` step reads the PR itself and stops unless
+#   - the `resolve` job's `if`: a `pull_request`, `ci`, `security` or `CodeQL`
+#     run must come from a head in this repository;
+#   - scripts/pr-autopilot-gate.sh reads the PR itself and stops unless
 #     `isCrossRepository` is false, for every trigger (a review-gate run is
 #     `pull_request_target`, which reports the base repo as its head, so the
-#     `if` cannot tell a fork apart there);
+#     `if` cannot tell a fork apart there) — in `resolve`, and again in the
+#     fixer job once it holds the PR's concurrency slot;
 #   - the `autopilot` label must have been added by someone with write access
-#     (checked live), and pr-handoff.yml labels same-repo PRs only.
+#     (checked live, by the same script), and pr-handoff.yml labels same-repo
+#     PRs only.
 # A `pull_request` run from a fork gets no secrets anyway; a `workflow_run`
 # run DOES, whatever PR caused it, which is why the checks above exist.
 # Never add `pull_request_target`, `issue_comment` or `pull_request_review`
@@ -35,12 +38,22 @@
 # review from the Copilot bot) for a manual "Approve and run", which defeats
 # autonomy. So it triggers ONLY on events a maintainer or the repo raises:
 #   • workflow_run of `ci` failing      (catches every CI gate failure)
+#   • workflow_run of `security` failing (govulncheck, secret-scan,
+#                                         dependency-review)
+#   • workflow_run of `CodeQL`          (failing: init, extraction or upload
+#                                         broke; succeeding: the upload may
+#                                         carry findings, which only code
+#                                         scanning's own check reports)
 #   • workflow_run of `review-gate`     (the AI reviews have landed; the gate
 #                                         also completes on every push, so
 #                                         this is the per-push sweep too)
 #   • pull_request `labeled autopilot`  (hand-off: sweep straight away)
 #   • workflow_dispatch                 (manual catch-up)
-# …and then SWEEPS the whole PR regardless of which event fired.
+# …and then SWEEPS the whole PR regardless of which event fired. Each of
+# these can finish after the review-gate sweep of the same push, so each
+# needs its own trigger: a security or CodeQL result that lands last would
+# otherwise wait for the next push. A sweep that finds nothing exits before
+# the agent starts.
 #
 # CI RE-TRIGGER: pushes made with the default GITHUB_TOKEN do NOT re-trigger
 # workflows, so a fix would never get re-validated. The autopilot therefore
@@ -49,17 +62,23 @@
 #
 # OPT-IN PER PR (the `autopilot` label)
 # -------------------------------------
-# An automatic run proceeds only when the PR carries the `autopilot` label —
-# the ctx step reads it live for every event, since workflow_run carries no PR
-# labels. pr-handoff.yml adds it when a maintainer's same-repo PR opens ready
-# for review (or leaves draft). Open a PR as a draft, or remove the label, to
-# keep it for yourself. workflow_dispatch ignores the label (dispatching
+# An automatic run proceeds only when the PR carries the `autopilot` label and
+# is not a draft — scripts/pr-autopilot-gate.sh reads both live for every
+# event, since workflow_run carries no PR labels. pr-handoff.yml adds the
+# label when a maintainer's same-repo PR opens ready for review (or leaves
+# draft). Open a PR as a draft, convert it to one, or remove the label, to
+# keep it for yourself. workflow_dispatch ignores label and draft (dispatching
 # already needs write access) but still refuses a fork's PR.
 #
 # The label counts only when someone with write access added it. Triage users
-# can add labels and cannot push; the fixer job pushes with the PAT. So
-# `resolve` looks up who added the label and checks their repo role, the same
-# rule pr-handoff.yml applies before it arms auto-merge.
+# can add labels and cannot push; the fixer job pushes with the PAT. So the
+# gate looks up who added the label and checks their repo role, the same rule
+# pr-handoff.yml applies before it arms auto-merge.
+#
+# The gate runs twice: in `resolve`, so a PR that does not qualify never
+# queues a fixer, and in the fixer job after it takes the PR's concurrency
+# slot, before anything runs. A fixer can wait there behind another, and a
+# maintainer who takes the PR back meanwhile must stop it too.
 #
 # WHAT BOUNDS THE AGENT (and what does not)
 # -----------------------------------------
@@ -89,8 +108,8 @@
 name: PR Autopilot
 
 on:
-  workflow_run: # zizmor: ignore[dangerous-triggers] -- runs only for same-repo PRs, re-checked live in `resolve` (see header)
-    workflows: [ci, review-gate]
+  workflow_run: # zizmor: ignore[dangerous-triggers] -- runs only for same-repo PRs, re-checked live by scripts/pr-autopilot-gate.sh (see header)
+    workflows: [ci, security, CodeQL, review-gate]
     types: [completed]
   pull_request:
     types: [labeled]
@@ -118,8 +137,9 @@ jobs:
       skip: ${{ steps.ctx.outputs.skip }}
 
     # Run on manual dispatch; on the `autopilot` label being added to a
-    # same-repo PR; on a *failed* same-repo PR CI run; and when review-gate
-    # completes (its fork check is in the step below).
+    # same-repo PR; on a *failed* same-repo PR `ci` or `security` run; on a
+    # finished same-repo PR `CodeQL` run; and when review-gate completes (its
+    # fork check is the gate's, in the step below).
     if: >
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
@@ -129,6 +149,17 @@ jobs:
        github.event.workflow_run.name == 'ci' &&
        github.event.workflow_run.event == 'pull_request' &&
        github.event.workflow_run.conclusion == 'failure' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.name == 'security' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'failure' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.name == 'CodeQL' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       (github.event.workflow_run.conclusion == 'success' ||
+        github.event.workflow_run.conclusion == 'failure') &&
        github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'workflow_run' &&
        github.event.workflow_run.name == 'review-gate' &&
@@ -142,7 +173,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
 
     steps:
-      - name: Resolve PR, ref, and head SHA
+      - name: Resolve the PR and check it qualifies
         id: ctx
         # Untrusted event data (branch names, inputs) is passed via env and
         # only ever referenced as quoted shell vars — never interpolated
@@ -153,6 +184,8 @@ jobs:
           INPUT_PR: ${{ github.event.inputs.pr }}
           WR_BRANCH: ${{ github.event.workflow_run.head_branch }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.repository.default_branch }}
+          GATE: ${{ runner.temp }}/pr-autopilot-gate.sh
         run: |
           set -uo pipefail
           skip() { echo "$1"; echo "skip=1" >> "$GITHUB_OUTPUT"; exit 0; }
@@ -164,49 +197,18 @@ jobs:
                     --jq '[.[] | select(.isCrossRepository == false)][0].number // empty')" || pr='' ;;
             *) pr="$PR_NUMBER" ;;
           esac
-          if ! [[ "${pr:-}" =~ ^[0-9]+$ ]]; then
-            skip "No open same-repo PR for this event — nothing to do."
-          fi
-          # Opt-in gate. Read the labels live rather than from the event
-          # payload: workflow_run has none, and an event's copy can predate
-          # the label being removed.
-          if [ "$EVENT_NAME" != "workflow_dispatch" ] &&
-             [ "$(gh pr view "$pr" --json labels --jq '[.labels[].name] | index("autopilot") != null')" != true ]; then
-            skip "PR #$pr has no 'autopilot' label — skipping (add it to opt in)."
-          fi
-          # The label must have been added by someone with write access (see
-          # the header): whoever added it last, from the PR's event log.
-          # `github-actions[bot]` is pr-handoff.yml, which adds it only after
-          # checking the author and the actor the same way. A lookup that
-          # fails, or names nobody, is a no.
-          can_write() {
-            local role
-            role="$(gh api "repos/$GH_REPO/collaborators/$1/permission" --jq .role_name 2>/dev/null)" || return 1
-            case "$role" in admin | maintain | write) return 0 ;; *) return 1 ;; esac
-          }
-          if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
-            labeller="$(gh api "repos/$GH_REPO/issues/$pr/events" --paginate \
-              --jq '.[] | select(.event == "labeled" and .label.name == "autopilot") | .actor.login' 2>/dev/null | tail -n 1)" || labeller=''
-            if [ "$labeller" != 'github-actions[bot]' ] && { [ -z "$labeller" ] || ! can_write "$labeller"; }; then
-              skip "::notice::PR #$pr: the 'autopilot' label was added by ${labeller:-someone who could not be identified}, who does not have write access to this repo — skipping. A maintainer can remove and re-add the label."
-            fi
-          fi
-          # FORKS NEVER PASS, for every event, manual dispatch included: the
-          # job below runs PR code with secrets. A failed read is a fork.
-          if ! info="$(gh pr view "$pr" --json state,isCrossRepository,headRefName,headRefOid \
-                 --jq '"\(.state) \(.isCrossRepository) \(.headRefOid) \(.headRefName)"')"; then
-            skip "PR #$pr could not be read — skipping."
-          fi
-          read -r state cross sha ref <<< "$info"
-          if [ "$cross" != false ]; then
-            skip "PR #$pr is from a fork — the autopilot never runs on fork PRs."
-          fi
-          if [ "$state" != OPEN ]; then
-            skip "PR #$pr is $state — nothing to do."
+          # The gate (fork, state, label, labeller) is the default branch's
+          # copy, never the PR's; the fixer job runs it again once it holds
+          # the slot. See scripts/pr-autopilot-gate.sh.
+          gh api "repos/$GH_REPO/contents/scripts/pr-autopilot-gate.sh?ref=$BASE" \
+            -H 'Accept: application/vnd.github.raw' > "$GATE" ||
+            skip "Could not load scripts/pr-autopilot-gate.sh from $BASE — skipping."
+          if ! ref="$(bash "$GATE" "$EVENT_NAME" "$pr")"; then
+            skip "PR #${pr:-?} does not qualify for the autopilot (reason above)."
           fi
           echo "pr=$pr"  >> "$GITHUB_OUTPUT"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "PR #$pr (ref: $ref, sha: ${sha:0:7})"
+          echo "PR #$pr (ref: $ref)"
 
   autopilot:
     needs: resolve
@@ -246,36 +248,45 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.AUTOPILOT_GH_TOKEN || secrets.GITHUB_TOKEN }}
 
-      # This job can queue behind another run on the same PR that pushed a
-      # fix, so the SHA resolve saw may be stale. Read it from the checkout,
-      # and re-check that the checkout is the PR's own repository.
-      - name: Pin the head SHA
-        id: head
-        run: |
-          set -euo pipefail
-          if [ "$(gh pr view "$PR" --json isCrossRepository --jq .isCrossRepository)" != false ]; then
-            echo "::error::PR #$PR is not a same-repo PR; refusing."; exit 1
-          fi
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      # The defect collectors, the close script and the thread rulebook come
-      # from the default branch, not the PR, so a PR cannot change what the
-      # agent is shown or which threads it may close.
-      - name: Load the thread tools from the default branch
+      # The gate, the defect collectors, the close script and the thread
+      # rulebook come from the default branch, not the PR, so a PR cannot
+      # change whether it qualifies, what the agent is shown or which
+      # threads it may close. Nothing from the checkout has run yet.
+      - name: Load the trusted tools from the default branch
         env:
           BASE: origin/${{ github.event.repository.default_branch }}
           DIR: ${{ runner.temp }}/trusted
         run: |
           set -euo pipefail
           mkdir -p "$DIR"
-          for f in pr-bot-review-threads.sh pr-comment-close.sh pr-review-bots.sh pr-ci-failures.sh pr-code-scanning-alerts.sh; do
+          for f in pr-autopilot-gate.sh pr-bot-review-threads.sh pr-comment-close.sh pr-review-bots.sh pr-ci-failures.sh pr-code-scanning-alerts.sh; do
             git show "$BASE:scripts/$f" > "$DIR/$f"
           done
           git show "$BASE:.claude/skills/steward/SKILL.md" > "$DIR/thread-rules.md"
           chmod +x "$DIR"/*.sh
 
+      # This job can wait for the PR's concurrency slot behind another fixer,
+      # and `resolve` checked the PR before that wait. Check it again now,
+      # with the same gate: a maintainer who removed the label or made the PR
+      # a draft meanwhile has taken it back. The head SHA may be stale too
+      # (the run ahead may have pushed), so read it from the checkout.
+      - name: Re-check the PR now that this job holds the slot
+        id: head
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GATE: ${{ runner.temp }}/trusted/pr-autopilot-gate.sh
+        run: |
+          set -uo pipefail
+          if ! "$GATE" "$EVENT_NAME" "$PR" > /dev/null; then
+            echo "PR #$PR no longer qualifies for the autopilot (reason above); stopping."
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Loop guard — count consecutive autopilot commits at HEAD
         id: guard
+        if: steps.head.outputs.skip != '1'
         run: |
           rounds="$(git log --pretty=%s -n 25 | awk '/\[pr-autopilot\]/{c++; next} {exit} END{print c+0}')"
           echo "Autopilot commits since last human commit: $rounds (cap: $MAX_ROUNDS)"
@@ -299,7 +310,7 @@ jobs:
 
       - name: Collect the defect list
         id: work
-        if: steps.guard.outputs.stop != '1'
+        if: steps.head.outputs.skip != '1' && steps.guard.outputs.stop != '1'
         env:
           REF: ${{ needs.resolve.outputs.ref }}
           SHA: ${{ steps.head.outputs.sha }}
@@ -400,7 +411,7 @@ jobs:
 
             For every REVIEW thread you handled (ANSWERED, FIX or DISAGREE), run exactly:
                 ${{ runner.temp }}/trusted/pr-comment-close.sh ${{ needs.resolve.outputs.pr }} <comment_id> '<reply-body>'
-            FIX reply: 'Fixed in <sha> — <one-line explanation>'. DISAGREE reply: the rationale. ANSWERED reply: 'Verified in <sha>; closing.' — one line. DISCUSS threads stay open. If no reply in the thread already says why it waits for a person, post one without resolving: ${{ runner.temp }}/trusted/pr-comment-close.sh --keep-open ${{ needs.resolve.outputs.pr }} <comment_id> 'Needs a decision: <what a person has to decide, and the follow-up if deferred>'. If a reply already says why, or any reply has person: true (your own earlier replies post under the PAT's login, so they arrive that way too), post nothing. This script is the ONLY allowed way to reply to or resolve a thread — 'gh api', 'gh pr comment', and 'gh pr review' are denied. It closes only threads an AI reviewer opened and refuses any other (exit 6): never reply to or resolve a thread a person opened, by any means; mention it in your final summary instead.
+            FIX reply: 'Fixed in <sha> — <one-line explanation>'. DISAGREE reply: the rationale. ANSWERED reply: 'Verified in <sha>; closing.' — one line. DISCUSS threads stay open. If no reply in the thread already says why it waits for a person, post one without resolving: ${{ runner.temp }}/trusted/pr-comment-close.sh --keep-open ${{ needs.resolve.outputs.pr }} <comment_id> 'Needs a decision: <what a person has to decide, and the follow-up if deferred>'. If a reply already says why, or any reply has person: true (your own earlier replies post under the PAT's login, so they arrive that way too), post nothing. This script is the ONLY allowed way to reply to or resolve a thread — 'gh api', 'gh pr comment', and 'gh pr review' are denied. It closes only threads an AI reviewer opened and refuses any other (exit 6): never reply to or resolve a thread a person opened, by any means; mention it in your final summary instead. It re-reads the thread first and will not resolve one a person has replied in since the lists were collected (exit 7, nothing posted; exit 8, your reply posted but the thread left open): treat that thread as DISCUSS, do not retry, and mention it in your final summary.
 
             ## Final summary
 

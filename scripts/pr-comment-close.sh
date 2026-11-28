@@ -12,12 +12,23 @@
 # the PR merge past it. The check runs before the reply, and against the
 # thread's FIRST comment, whoever replied later.
 #
+# It also refuses to resolve a thread a person has replied in (anyone but the
+# reviewers and PR Steward, scripts/pr-review-bots.sh), or one too long to
+# read in full. The work list the agent acts on was collected minutes
+# earlier, so the thread is re-read here, where the mutation happens: once
+# before the reply (nothing is posted when a person is already in it) and
+# again after it, just before resolving (a person who replied in between
+# keeps the thread open). The autopilot's own earlier replies post under the
+# PAT's login, a user, so they count as a person's too: a thread it has said
+# needs a decision is left for one.
+#
 # pr-autopilot.yml runs the default branch's copy (with pr-review-bots.sh
 # beside it), not the PR's.
 #
 # With --keep-open it only replies: for a thread that waits for a person
 # (`Needs a decision: …`, see .claude/skills/steward/SKILL.md), which must
-# say why without being resolved. The AI-reviewer check applies all the same.
+# say why without being resolved. The AI-reviewer check applies all the same;
+# the replies check does not, since nothing is resolved.
 #
 # Usage:
 #   scripts/pr-comment-close.sh [--keep-open] <pr-number> <comment-id> "reply body"
@@ -35,6 +46,9 @@
 #   4  resolveReviewThread failed
 #   5  the thread did not end up resolved
 #   6  refused: the thread was not opened by an AI reviewer (nothing posted)
+#   7  refused: a person has replied in the thread, or it has more comments
+#      than one read returns (nothing posted)
+#   8  reply posted but the thread left open: a person replied meanwhile
 #   nonzero (other) — gh CLI error bubbles up
 
 set -euo pipefail
@@ -73,32 +87,43 @@ REPO_SLUG="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
 OWNER="${REPO_SLUG%/*}"
 NAME="${REPO_SLUG#*/}"
 
-# 1. Find the thread whose first comment is this one, and who opened it.
-THREADS="$(
-  gh api graphql -f query="
-    query(\$owner: String!, \$name: String!, \$num: Int!) {
-      repository(owner: \$owner, name: \$name) {
-        pullRequest(number: \$num) {
-          reviewThreads(first: 100) {
-            nodes {
-              id
-              comments(first: 1) { nodes { databaseId author { login __typename } } }
+# The thread whose first comment is COMMENT_ID, as
+# { id, author, bot, truncated, people: [comment ids of untrusted replies] },
+# or nothing when no thread on the PR starts with it.
+read_thread() {
+  local threads
+  # shellcheck disable=SC2016 # GraphQL variables, not the shell's
+  threads="$(
+    gh api graphql -f query='
+      query($owner: String!, $name: String!, $num: Int!) {
+        repository(owner: $owner, name: $name) {
+          pullRequest(number: $num) {
+            reviewThreads(first: 100) {
+              nodes {
+                id
+                comments(first: 100) {
+                  pageInfo { hasNextPage }
+                  nodes { databaseId author { login __typename } }
+                }
+              }
             }
           }
         }
-      }
-    }
-  " -F "owner=${OWNER}" -F "name=${NAME}" -F "num=${PR_NUMBER}"
-)"
-
-THREAD="$(
+      }' -F "owner=${OWNER}" -F "name=${NAME}" -F "num=${PR_NUMBER}"
+  )"
   jq -c --argjson cid "$COMMENT_ID" --argjson bots "$REVIEW_BOT_LOGINS" "$REVIEW_BOT_JQ"'
     first(.data.repository.pullRequest.reviewThreads.nodes[]
-          | select(.comments.nodes[0].databaseId == $cid)
+          | .comments as $c
+          | select($c.nodes[0].databaseId == $cid)
           | { id,
-              author: (.comments.nodes[0].author.login? // "(deleted account)"),
-              bot: (.comments.nodes[0].author | is_review_bot) }) // empty' <<< "$THREADS"
-)"
+              author: ($c.nodes[0].author.login? // "(deleted account)"),
+              bot: ($c.nodes[0].author | is_review_bot),
+              truncated: $c.pageInfo.hasNextPage,
+              people: [ $c.nodes[1:][] | select(.author | is_trusted_author | not) | .databaseId ] }) // empty' <<< "$threads"
+}
+
+# 1. Find the thread whose first comment is this one, and who opened it.
+THREAD="$(read_thread)"
 
 if [[ -z "${THREAD}" ]]; then
   echo "could not resolve thread node id for comment ${COMMENT_ID}" >&2
@@ -112,15 +137,33 @@ if [[ "$(jq -r .bot <<< "$THREAD")" != "true" ]]; then
   exit 6
 fi
 
+# A person in the thread, or a history too long to see whether one is: the
+# thread is theirs to settle. Fail closed.
+if [[ "${KEEP_OPEN}" != "1" ]] &&
+   [[ "$(jq -r '.truncated or (.people | length > 0)' <<< "$THREAD")" != "false" ]]; then
+  echo "refusing to resolve comment ${COMMENT_ID}: a person has replied in its thread (or it is too long to read in full). Leave it for a human." >&2
+  exit 7
+fi
+
 # 2. Post the reply (REST: /repos/{o}/{r}/pulls/{n}/comments/{cid}/replies).
-gh api -X POST \
-  "repos/${OWNER}/${NAME}/pulls/${PR_NUMBER}/comments/${COMMENT_ID}/replies" \
-  -f "body=${REPLY_BODY}" \
-  >/dev/null
+REPLY_ID="$(
+  gh api -X POST \
+    "repos/${OWNER}/${NAME}/pulls/${PR_NUMBER}/comments/${COMMENT_ID}/replies" \
+    -f "body=${REPLY_BODY}" --jq .id
+)"
 
 if [[ "${KEEP_OPEN}" == "1" ]]; then
   echo "comment ${COMMENT_ID} answered; thread left open"
   exit 0
+fi
+
+# Re-read right before resolving. The reply just posted is ours (under the
+# PAT's login, which reads as a person); any other untrusted reply is not.
+THREAD="$(read_thread)"
+if [[ -z "${THREAD}" ]] ||
+   [[ "$(jq -r --argjson mine "$REPLY_ID" '.truncated or (.people - [$mine] | length > 0)' <<< "$THREAD")" != "false" ]]; then
+  echo "comment ${COMMENT_ID} answered, but a person replied in its thread meanwhile; left open for a human." >&2
+  exit 8
 fi
 
 # 3. Resolve the thread. `gh api graphql` returns exit 0 even when the

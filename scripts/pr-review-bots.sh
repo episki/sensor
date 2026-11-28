@@ -3,7 +3,8 @@
 # pr-review-bots.sh — the AI reviewers whose threads the PR autopilot may read
 # and close. Sourced by pr-bot-review-threads.sh (which builds the autopilot's
 # work list) and pr-comment-close.sh (which replies to and resolves a thread),
-# so the two cannot disagree about whose threads those are.
+# so the two cannot disagree about whose threads those are, or whose replies
+# hand a thread to a person.
 #
 # Logins are matched EXACTLY, lowercased, with any `[bot]` suffix removed
 # (GraphQL reports a bot's login without it, REST with it). Never a substring
@@ -33,9 +34,14 @@ REVIEW_BOT_LOGINS='["copilot","copilot-pull-request-reviewer","github-advanced-s
 # with `[bot]` stripped that name would match. An App's bot account cannot be
 # impersonated by a user, so the name counts only on a Bot. Callers' GraphQL
 # queries must select `author { login __typename }`.
+#
+# `is_trusted_author` adds PR Steward (`claude`, the Claude GitHub App), on
+# the same terms: a reply by a reviewer or PR Steward is one the autopilot may
+# read and settle; anyone else's reply makes the thread a person's.
 # shellcheck disable=SC2034,SC2016 # a jq program: `$bots` and `$l` are jq's, not the shell's
 REVIEW_BOT_JQ='
   def review_login: (.login? // "") | ascii_downcase | sub("\\[bot\\]$"; "");
   def is_bot: (.__typename? // "") == "Bot";
   def is_review_bot: is_bot and (review_login as $l | $l != "" and ($bots | index($l)) != null);
+  def is_trusted_author: is_review_bot or (is_bot and review_login == "claude");
 '

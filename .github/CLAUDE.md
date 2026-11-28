@@ -14,23 +14,25 @@ the full reasoning; this file is the map and the maintainer checklist.
 | `release.yml` | `v*` tag | GoReleaser draft release, signing and the macOS `.pkg` (unchanged by this port, except `cache: false`) |
 | `review-gate.yml` | `pull_request_target` | Commit statuses `copilot-review` and `guardrails-review`, pending until that AI reviewer has reviewed the PR. The Guardrails leg passes at once unless the repo variable `GUARDRAILS_REVIEW` is `on` |
 | `pr-handoff.yml` | `pull_request_target`, every 15 min | Labels a maintainer's ready same-repo PR `autopilot` and arms auto-merge (squash) with `AUTOPILOT_GH_TOKEN`; the sweep re-arms what GitHub disarmed |
-| `pr-autopilot.yml` | `ci` failing, `review-gate` completing, `autopilot` label, dispatch | Claude fixes CI failures, CodeQL alerts and AI review threads, pushes `[pr-autopilot]` commits (capped at 4 in a row), and resolves threads by the rulebook in `.claude/skills/steward/SKILL.md` |
+| `pr-autopilot.yml` | `ci` or `security` failing, `CodeQL` or `review-gate` completing, `autopilot` label, dispatch | Claude fixes CI failures, CodeQL alerts and AI review threads, pushes `[pr-autopilot]` commits (capped at 4 in a row), and resolves threads by the rulebook in `.claude/skills/steward/SKILL.md` |
 | `dependabot-auto-merge.yml` | `pull_request_target` | Approves and auto-merges Dependabot Go module and github-actions **patch and minor** updates; everything else waits for a person |
 
 `dependabot.yml` proposes gomod and github-actions updates weekly, each
 ecosystem grouped into one PR, with a 7-day cooldown (30 for a Go major).
 
-`scripts/pr-*.sh` build the autopilot's defect list and are the only way it
-replies to or resolves a thread. The autopilot runs the **default branch's**
+`scripts/pr-*.sh` decide whether the autopilot may work on a PR, build its
+defect list, and are the only way it replies to or resolves a thread. The autopilot runs the **default branch's**
 copies of them and of the rulebook, never the PR's.
 
 ## Public-repo rules (keep them)
 
 - **Forks never get secrets or a write token through our code, and are never
   handed off or autopiloted.** `pr-handoff.yml` acts on same-repo PRs only;
-  `pr-autopilot.yml` checks the head repository in its `if` and then reads
-  `isCrossRepository` live for every trigger, manual dispatch included. A
-  fork's PR is reviewed and merged by a maintainer by hand.
+  `pr-autopilot.yml` checks the head repository in its `if` and then
+  `scripts/pr-autopilot-gate.sh` reads `isCrossRepository` live for every
+  trigger, manual dispatch included — before the fixer queues and again once
+  it holds the PR's slot. A fork's PR is reviewed and merged by a maintainer
+  by hand.
 - **Never check out PR code in a `pull_request_target` job.**
   `review-gate.yml`, `pr-handoff.yml` and `dependabot-auto-merge.yml` only
   call the API. Don't add `pull_request_target`, `issue_comment` or

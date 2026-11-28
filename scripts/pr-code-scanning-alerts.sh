@@ -35,15 +35,21 @@ TMP_ANNO="$(mktemp)"
 TMP_API="$(mktemp)"
 trap 'rm -f "$TMP_ANNO" "$TMP_API"' EXIT
 
-# 1. Security check-run annotations for this SHA (CodeQL / code scanning).
-check_ids="$(gh api "repos/${OWNER}/${NAME}/commits/${SHA}/check-runs?per_page=100" \
-  --jq '.check_runs[] | select(.name | test("codeql|code scanning|security"; "i")) | .id' 2>/dev/null || true)"
+# 1. Code scanning's result checks for this SHA, and their annotations. They
+#    are the checks GitHub Advanced Security posts (`CodeQL`, …), picked by
+#    app rather than by name: the `codeql (…)` workflow jobs are Actions
+#    checks whose failures pr-ci-failures.sh reports, and whose annotations
+#    are not findings. Every page of both reads; a read that fails adds
+#    nothing (its error body is an object, not a page of annotations).
+check_ids="$(gh api --paginate "repos/${OWNER}/${NAME}/commits/${SHA}/check-runs?per_page=100" \
+  --jq '.check_runs[] | select(.app.slug == "github-advanced-security") | .id' 2>/dev/null || true)"
 
 for id in $check_ids; do
-  gh api "repos/${OWNER}/${NAME}/check-runs/${id}/annotations" 2>/dev/null || true
+  gh api --paginate "repos/${OWNER}/${NAME}/check-runs/${id}/annotations?per_page=100" 2>/dev/null || true
 done | jq -s '
-  [ add // []
-    | .[]?
+  [ .[]
+    | arrays
+    | .[]
     | select(.annotation_level == "failure" or .annotation_level == "warning")
     | { rule: .title,
         severity: .annotation_level,
@@ -52,21 +58,25 @@ done | jq -s '
         message: .message,
         url: (.blob_href // "") } ]' > "$TMP_ANNO"
 
-# 2. Established alerts the alerts API returns for the branch ref (if any).
+# 2. Established alerts the alerts API returns for the branch ref (if any),
+#    every page. `--paginate` prints one array per page; they are joined
+#    here, and anything that is not a page of alerts (an error) drops out.
 echo '[]' > "$TMP_API"
 if [ -n "$BRANCH" ]; then
-  raw="$(gh api \
+  raw="$(gh api --paginate \
     "repos/${OWNER}/${NAME}/code-scanning/alerts?ref=refs/heads/${BRANCH}&state=open&per_page=100" \
     2>/dev/null || true)"
-  if [ -n "$raw" ] && echo "$raw" | jq -e 'type == "array"' >/dev/null 2>&1; then
-    echo "$raw" | jq '
+  if [ -n "$raw" ]; then
+    jq -s '
       [ .[]
+        | arrays
+        | .[]
         | { rule: .rule.id,
             severity: (.rule.security_severity_level // .rule.severity),
             path: .most_recent_instance.location.path,
             line: .most_recent_instance.location.start_line,
             message: .most_recent_instance.message.text,
-            url: .html_url } ]' > "$TMP_API"
+            url: .html_url } ]' <<< "$raw" > "$TMP_API" 2>/dev/null || echo '[]' > "$TMP_API"
   fi
 fi
 
