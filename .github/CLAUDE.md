@@ -82,7 +82,10 @@ but nothing is enforced and nothing merges itself.
    - `goreleaser-check`, `actionlint`
    - `govulncheck`, `secret-scan`, `dependency-review`
    - a *Require code scanning results* rule for CodeQL (default setup posts
-     `CodeQL`, not per-language jobs)
+     `CodeQL`, not per-language jobs), with explicit blocking thresholds:
+     *Security alerts* **High or higher** and *Alerts* **Errors**. A CodeQL
+     run that finds something still succeeds, so this rule, not a status
+     check, is what keeps auto-merge from landing a PR over a new finding
    - `copilot-review`, `guardrails-review`
 
    Add each one only after the workflow that posts it is on `main`, or every

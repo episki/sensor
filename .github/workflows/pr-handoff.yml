@@ -182,9 +182,27 @@ jobs:
             echo "::warning title=Auto-merge not armed::AUTOPILOT_GH_TOKEN is unset or unreadable. A merge made with GITHUB_TOKEN would not run main's checks. Merge this PR by hand, and repair the PAT."
             exit 0
           fi
+          # The state above was read before the label edit, and a maintainer
+          # may have removed `autopilot` since; the `unlabeled` run queues
+          # behind this one and would find nothing armed, while `--auto` on a
+          # green PR merges at once. Re-read right before arming (fails
+          # closed), and re-check the label afterwards, as the sweep does.
+          if ! read -r state draft cross labelled armed <<< "$(live)" ||
+             [ "${state:-}" != OPEN ] || [ "$draft" != false ] || [ "$cross" != false ] || [ "$labelled" != true ] || [ "$armed" != false ]; then
+            echo "PR #$PR is no longer open, ready, same-repo, labelled and unarmed; not arming."
+            exit 0
+          fi
           if ! GH_TOKEN="$AUTOPILOT_TOKEN" gh pr merge --auto --squash "$PR"; then
             echo "::error::Could not arm auto-merge; merge this PR by hand, or re-run this job."
             exit 1
+          fi
+          if [ "$(gh pr view "$PR" --json labels --jq '[.labels[].name] | index("autopilot") != null')" != true ]; then
+            if ! GH_TOKEN="$AUTOPILOT_TOKEN" gh pr merge --disable-auto "$PR"; then
+              echo "::error title=Auto-merge still armed::PR #$PR lost its 'autopilot' label while being armed and could not be disarmed. Disable auto-merge from the PR page now."
+              exit 1
+            fi
+            echo "::notice::The 'autopilot' label went while arming; auto-merge is off again, and a human merges this PR."
+            exit 0
           fi
           echo "::notice::Auto-merge armed: the PR merges itself once its checks pass and its review threads are resolved. Remove the 'autopilot' label to stop it."
 

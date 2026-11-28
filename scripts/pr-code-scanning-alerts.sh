@@ -63,8 +63,10 @@ done | jq -s '
 #    here, and anything that is not a page of alerts (an error) drops out.
 echo '[]' > "$TMP_API"
 if [ -n "$BRANCH" ]; then
+  # The whole ref is URL-encoded: a branch name may hold `&`, `#`, `+` or `%`.
+  ref="$(jq -rn --arg r "refs/heads/${BRANCH}" '$r | @uri')"
   raw="$(gh api --paginate \
-    "repos/${OWNER}/${NAME}/code-scanning/alerts?ref=refs/heads/${BRANCH}&state=open&per_page=100" \
+    "repos/${OWNER}/${NAME}/code-scanning/alerts?ref=${ref}&state=open&per_page=100" \
     2>/dev/null || true)"
   if [ -n "$raw" ]; then
     jq -s '
