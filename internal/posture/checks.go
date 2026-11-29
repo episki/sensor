@@ -11,6 +11,13 @@
 // core changes the fixture there, and this repo's test fails until the copy
 // and Checks follow.
 //
+// SERVER CHECKS ARE NEVER REPORTED. A check with EvaluatedBy "server" is
+// decided by core from data it already has: os_supported from end-of-life
+// tracking, and the Kubernetes checks (EAOS-326, platform "kubernetes") from
+// what the cluster sensor already sends on check-in and in its cluster
+// report. This package mirrors them so the list stays byte-identical, and
+// Evaluate skips them; core ignores one if a sensor ever sent it.
+//
 // Thresholds (screen-lock timeout, how many local admins, whether built-in
 // antivirus counts) are the workspace's and are applied by the server. The
 // sensor reports the fact (timeout_seconds, admin_count, third_party_count)
@@ -30,11 +37,13 @@ const (
 	Error = "error"
 )
 
-// Platforms, as osquery and the server's pack name them.
+// Platforms, as osquery and the server's pack name them, plus Kubernetes: a
+// k8s_cluster asset, which only server-evaluated checks support.
 const (
-	Darwin  = "darwin"
-	Windows = "windows"
-	Linux   = "linux"
+	Darwin     = "darwin"
+	Windows    = "windows"
+	Linux      = "linux"
+	Kubernetes = "kubernetes"
 )
 
 // Check is one posture check as core publishes it.
@@ -88,14 +97,23 @@ var Checks = []Check{
 		Windows: {"users", "groups", "user_groups"},
 		Linux:   {"users", "groups", "user_groups"},
 	}},
+	{ID: "k8s_privileged_workloads", EvaluatedBy: "server", Platforms: map[string][]string{
+		Kubernetes: {},
+	}},
+	{ID: "k8s_network_policies", EvaluatedBy: "server", Platforms: map[string][]string{
+		Kubernetes: {},
+	}},
+	{ID: "k8s_cluster_admin", EvaluatedBy: "server", Platforms: map[string][]string{
+		Kubernetes: {},
+	}},
 }
 
 // platformOrder is core's POSTURE_PLATFORMS order, which the published JSON
 // keeps.
-var platformOrder = []string{Darwin, Windows, Linux}
+var platformOrder = []string{Darwin, Windows, Linux, Kubernetes}
 
 // Published renders Checks exactly as core's publishedPostureChecks() does
-// (ids, evaluated_by, platforms in darwin/windows/linux order), indented two
+// (ids, evaluated_by, platforms in darwin/windows/linux/kubernetes order), indented two
 // spaces like the fixture.
 func Published() ([]byte, error) {
 	var buf []byte

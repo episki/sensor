@@ -841,6 +841,8 @@ func platformLabel(p string) string {
 		return "Windows"
 	case Linux:
 		return "Linux"
+	case Kubernetes:
+		return "a Kubernetes cluster"
 	}
 	return "this operating system"
 }
