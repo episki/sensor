@@ -108,7 +108,7 @@ func TestFailedDockerQuerySendsNoContainers(t *testing.T) {
 func TestCheckin413DropsContainers(t *testing.T) {
 	h := dockerHarness(t)
 	h.runner.big = true
-	h.core.MaxBody = 1500
+	h.core.MaxDecodedBody = 1500
 	s := New(h.deps)
 	s.Cycle(context.Background())
 	got := h.core.Snapshot()

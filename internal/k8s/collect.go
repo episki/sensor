@@ -31,11 +31,13 @@ type Snapshot struct {
 	// Host is the cluster as the check-in's host facts.
 	Host protocol.HostFacts
 	// Summary is the check-in's `cluster`, or nil when an input to it could
-	// not be read: the summary replaces what the server holds, and a count
-	// or list computed from part of the cluster would read as a fact.
+	// not be read: a count or list computed from part of the cluster would
+	// read as a fact, while a check-in without one leaves the server's last
+	// summary in place.
 	Summary *protocol.ClusterSummary
 	// Report is POST /cluster's body, or nil when the node or workload set
-	// is incomplete or over the server's caps: whatever a report omits is
+	// is incomplete or over the server's item caps (the body's size is the
+	// client's to check, after gzip): whatever a report omits is
 	// marked stale, so a partial one is never sent.
 	Report *protocol.ClusterReport
 	// Problems say why Summary or Report is nil.

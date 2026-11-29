@@ -204,7 +204,8 @@ func TestCycleSnapshotThenHeartbeatThenSnapshot(t *testing.T) {
 func TestCheckin413DropsSoftware(t *testing.T) {
 	h := newHarness(t)
 	h.runner.big = true
-	h.core.MaxBody = 1500
+	// The snapshot is gzipped, so the server's 413 comes from inflating it.
+	h.core.MaxDecodedBody = 1500
 	s := New(h.deps)
 	s.Cycle(context.Background())
 	got := h.core.Snapshot()

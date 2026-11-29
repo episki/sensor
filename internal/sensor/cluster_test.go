@@ -251,3 +251,30 @@ func TestHostSensorIsRefusedAClusterReport(t *testing.T) {
 		t.Fatalf("err = %v, want 409 sensor_not_cluster", err)
 	}
 }
+
+func TestClusterSensorFallsBackToPlainBodiesOnAnOlderCore(t *testing.T) {
+	h := newClusterHarness(t)
+	h.core.SetGzip(fakecore.GzipUnsupported)
+	s := h.enrolled(t)
+	s.Cycle(context.Background())
+	reports := h.core.ClusterSnapshot()
+	if len(reports) != 1 || reports[0].Gzipped {
+		t.Fatalf("reports = %+v", reports)
+	}
+	if !s.state.CompressionRefused {
+		t.Fatal("fallback not recorded in state")
+	}
+	h.core.SetGzip(fakecore.GzipAccept)
+	h.now = h.now.Add(15 * time.Minute)
+	s.Cycle(context.Background())
+	if r := h.core.ClusterSnapshot(); len(r) != 2 || r[1].Gzipped {
+		t.Fatal("gzip retried before the server's config changed")
+	}
+	// A config refetch (the server's policy changed) tries gzip again.
+	s.cfg = nil
+	h.now = h.now.Add(15 * time.Minute)
+	s.Cycle(context.Background())
+	if r := h.core.ClusterSnapshot(); len(r) != 3 || !r[2].Gzipped || s.state.CompressionRefused {
+		t.Fatalf("gzip not tried again after a config refetch: %+v", r[len(r)-1].Gzipped)
+	}
+}

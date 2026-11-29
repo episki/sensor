@@ -2,7 +2,10 @@ package protocol_test
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -108,7 +111,7 @@ func TestFullFlowAgainstFakeCore(t *testing.T) {
 
 	// 413 from the server carries the stable code.
 	core.MaxBody = 200
-	big := []protocol.SoftwareItem{{Name: strings.Repeat("x", 400)}}
+	big := []protocol.SoftwareItem{{Name: noise(400)}}
 	_, err = c.Checkin(ctx, secret, protocol.CheckinRequest{Host: host(), Software: &big})
 	if !protocol.IsPayloadTooLarge(err) || !strings.Contains(err.Error(), protocol.CodePayloadTooLarge) {
 		t.Fatalf("413 err = %v", err)
@@ -191,9 +194,10 @@ func TestClientSideOversizeIs413WithoutSending(t *testing.T) {
 	core := fakecore.New(fakecore.NewToken())
 	defer core.Close()
 	c := protocol.NewClient(core.URL())
+	// Incompressible: the cap applies to the gzip bytes.
 	items := make([]protocol.SoftwareItem, 20000)
 	for i := range items {
-		items[i] = protocol.SoftwareItem{Name: strings.Repeat("n", 300)}
+		items[i] = protocol.SoftwareItem{Name: noise(400)}
 	}
 	_, err := c.Checkin(context.Background(), "eps_"+strings.Repeat("a", 43), protocol.CheckinRequest{Host: host(), Software: &items})
 	if !protocol.IsPayloadTooLarge(err) {
@@ -320,7 +324,7 @@ func TestClusterReportOversizeIs413WithoutSending(t *testing.T) {
 	c := protocol.NewClient(core.URL())
 	workloads := make([]protocol.ClusterWorkload, protocol.MaxWorkloads)
 	for i := range workloads {
-		workloads[i] = protocol.ClusterWorkload{UID: strings.Repeat("0", 36), Kind: protocol.KindPod, Namespace: "default", Name: strings.Repeat("n", 253), Images: []string{strings.Repeat("i", 100)}}
+		workloads[i] = protocol.ClusterWorkload{UID: strings.Repeat("0", 36), Kind: protocol.KindPod, Namespace: "default", Name: noise(253), Images: []string{noise(400)}}
 	}
 	_, err := c.Cluster(context.Background(), "eps_"+strings.Repeat("a", 43), protocol.ClusterReport{Nodes: []protocol.ClusterNode{}, Workloads: workloads})
 	if !protocol.IsPayloadTooLarge(err) {
@@ -345,5 +349,171 @@ func TestCheckinOmitsUnsetContainersAndCluster(t *testing.T) {
 		if strings.Contains(string(raw), `"`+k+`"`) {
 			t.Fatalf("%s present in a heartbeat: %s", k, raw)
 		}
+	}
+}
+
+// noise is n incompressible characters.
+func noise(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)[:n]
+}
+
+func clusterReport(n int) protocol.ClusterReport {
+	r := protocol.ClusterReport{Nodes: []protocol.ClusterNode{}, Workloads: []protocol.ClusterWorkload{}}
+	for i := 0; i < n; i++ {
+		r.Workloads = append(r.Workloads, protocol.ClusterWorkload{
+			UID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i), Kind: protocol.KindDeployment,
+			Namespace: "default", Name: fmt.Sprintf("w%d", i), Images: []string{"nginx:1.27"},
+		})
+	}
+	return r
+}
+
+// enrolledCluster enrolls a cluster sensor against core and returns its secret.
+func enrolledCluster(t *testing.T, core *fakecore.Core, token string) (*protocol.Client, string) {
+	t.Helper()
+	c := protocol.NewClient(core.URL())
+	h := host()
+	kind := protocol.HardwareTypeK8sCluster
+	h.HardwareType = &kind
+	resp, err := c.Enroll(context.Background(), protocol.EnrollRequest{Token: token, Host: h})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, resp.Secret
+}
+
+func TestLargeBodiesAreGzipped(t *testing.T) {
+	token := fakecore.NewToken()
+	core := fakecore.New(token)
+	defer core.Close()
+	c, secret := enrolledCluster(t, core, token)
+	ctx := context.Background()
+
+	if _, err := c.Cluster(ctx, secret, clusterReport(50)); err != nil {
+		t.Fatal(err)
+	}
+	if r := core.ClusterSnapshot(); len(r) != 1 || !r[0].Gzipped || r[0].Workloads != 50 {
+		t.Fatalf("cluster reports = %+v", r)
+	}
+	// A heartbeat is small and goes out plain; a snapshot is gzipped.
+	if _, err := c.Checkin(ctx, secret, protocol.CheckinRequest{Host: host()}); err != nil {
+		t.Fatal(err)
+	}
+	none := []protocol.ContainerItem{}
+	if _, err := c.Checkin(ctx, secret, protocol.CheckinRequest{Host: host(), Containers: &none}); err != nil {
+		t.Fatal(err)
+	}
+	got := core.Snapshot()
+	if got[0].Gzipped || !got[1].Gzipped || !got[1].HasContainers {
+		t.Fatalf("checkins = %+v", got)
+	}
+}
+
+func TestGzipFallsBackToPlainWhenRefused(t *testing.T) {
+	for name, mode := range map[string]fakecore.GzipMode{"415": fakecore.GzipUnsupported, "older core 400": fakecore.GzipUnknown} {
+		t.Run(name, func(t *testing.T) {
+			token := fakecore.NewToken()
+			core := fakecore.New(token)
+			defer core.Close()
+			core.SetGzip(mode)
+			c, secret := enrolledCluster(t, core, token)
+			ctx := context.Background()
+			if _, err := c.Cluster(ctx, secret, clusterReport(3)); err != nil {
+				t.Fatalf("no fallback: %v", err)
+			}
+			if r := core.ClusterSnapshot(); len(r) != 1 || r[0].Gzipped {
+				t.Fatalf("reports = %+v", r)
+			}
+			if !c.CompressionRefused() || core.Refusals() != 1 {
+				t.Fatalf("refused=%v refusals=%d", c.CompressionRefused(), core.Refusals())
+			}
+			// Later bodies go plain at once, without another refused try.
+			sw := []protocol.SoftwareItem{{Name: "curl"}}
+			if _, err := c.Checkin(ctx, secret, protocol.CheckinRequest{Host: host(), Software: &sw}); err != nil {
+				t.Fatal(err)
+			}
+			if core.Refusals() != 1 || core.Snapshot()[0].Gzipped {
+				t.Fatal("retried gzip after the server refused it")
+			}
+			// Once reset (the server's config changed), gzip is tried again.
+			core.SetGzip(fakecore.GzipAccept)
+			c.ResetCompression()
+			if _, err := c.Cluster(ctx, secret, clusterReport(3)); err != nil {
+				t.Fatal(err)
+			}
+			if r := core.ClusterSnapshot(); !r[1].Gzipped {
+				t.Fatal("gzip not tried again after a reset")
+			}
+		})
+	}
+}
+
+func TestSchemaErrorOnAGzipBodyIsNotRetriedPlain(t *testing.T) {
+	token := fakecore.NewToken()
+	core := fakecore.New(token)
+	defer core.Close()
+	c, secret := enrolledCluster(t, core, token)
+	sw := []protocol.SoftwareItem{{Name: "curl"}}
+	_, err := c.Checkin(context.Background(), secret, protocol.CheckinRequest{Host: protocol.HostFacts{Hostname: "h"}, Software: &sw})
+	if err == nil || !strings.Contains(err.Error(), "host.hardware_uuid") {
+		t.Fatalf("err = %v", err)
+	}
+	if c.CompressionRefused() {
+		t.Fatal("a 400 naming a field was taken for a refused encoding")
+	}
+}
+
+// The wire cap is judged on the compressed bytes: a body far over 4 MiB that
+// compresses under it is sent; one that inflates past the decoded cap is not.
+func TestSizeChecksUseCompressedAndDecodedSizes(t *testing.T) {
+	token := fakecore.NewToken()
+	core := fakecore.New(token)
+	defer core.Close()
+	c, secret := enrolledCluster(t, core, token)
+	ctx := context.Background()
+
+	img := strings.Repeat("registry.example.com/team/app:", 16)
+	r := clusterReport(protocol.MaxWorkloads)
+	for i := range r.Workloads {
+		r.Workloads[i].Images = []string{img + "1", img + "2"}
+	}
+	raw, _ := json.Marshal(r)
+	if len(raw) <= protocol.MaxClusterBytes {
+		t.Fatalf("test report is only %d bytes", len(raw))
+	}
+	if _, err := c.Cluster(ctx, secret, r); err != nil {
+		t.Fatalf("a %d-byte report that compresses under the cap was refused: %v", len(raw), err)
+	}
+	if got := core.ClusterSnapshot(); len(got) != 1 || got[0].Workloads != protocol.MaxWorkloads {
+		t.Fatal("report not received")
+	}
+
+	// Past the decoded cap: refused client-side, nothing sent.
+	for i := range r.Workloads {
+		r.Workloads[i].Images = []string{strings.Repeat("a", 500), strings.Repeat("b", 500), strings.Repeat("c", 500), strings.Repeat("d", 500), strings.Repeat("e", 500)}
+	}
+	if raw, _ := json.Marshal(r); len(raw) <= protocol.MaxDecodedBytes {
+		t.Fatalf("test report is only %d bytes", len(raw))
+	}
+	if _, err := c.Cluster(ctx, secret, r); !protocol.IsPayloadTooLarge(err) {
+		t.Fatalf("err = %v, want a client-side 413", err)
+	}
+	if len(core.ClusterSnapshot()) != 1 {
+		t.Fatal("a report past the decoded cap was sent")
+	}
+
+	// After a fallback to plain, the 4 MiB cap applies to the plain body:
+	// the report that fit gzipped is not sent uncompressed.
+	core.SetGzip(fakecore.GzipUnsupported)
+	for i := range r.Workloads {
+		r.Workloads[i].Images = []string{img + "1", img + "2"}
+	}
+	if _, err := c.Cluster(ctx, secret, r); !protocol.IsPayloadTooLarge(err) {
+		t.Fatalf("err = %v, want a client-side 413 after the fallback", err)
+	}
+	if len(core.ClusterSnapshot()) != 1 || !c.CompressionRefused() {
+		t.Fatal("an oversized plain report was sent")
 	}
 }

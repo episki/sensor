@@ -28,11 +28,13 @@ Every check-in (15 minutes by default):
 It never reports container environments, command lines, ConfigMaps or
 Secrets, and it cannot read them: see *Access*.
 
-Node and workload sets are sent whole or not at all. If any list call fails,
-or the cluster is over episki's caps (5 000 nodes, 15 000 workloads, a 4 MiB
-body), nothing is sent that cycle and the reason is logged and shown in
-`episki-sensor status`; a partial set would mark the missing objects stale.
-Likewise the cluster summary is sent only when every input to it was read.
+Node and workload sets are sent whole or not at all, gzipped. If any list
+call fails, or the cluster is over episki's caps (5 000 nodes, 15 000
+workloads, a body of 4 MiB compressed or 32 MiB uncompressed), nothing is
+sent that cycle and the reason is logged and shown in `episki-sensor status`;
+a partial set would mark the missing objects stale. Likewise the cluster
+summary is sent only when every input to it was read: otherwise the check-in
+goes out without it and episki keeps showing the last complete summary.
 
 ## Access
 

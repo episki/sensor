@@ -12,6 +12,8 @@
 package fakecore
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -61,6 +63,8 @@ type Checkin struct {
 	Containers    int
 	// Cluster is the check-in's cluster summary, nil when absent.
 	Cluster map[string]any
+	// Gzipped: the body came with Content-Encoding: gzip.
+	Gzipped bool
 }
 
 // ClusterReport is what the fake recorded for one accepted POST /cluster.
@@ -69,6 +73,7 @@ type ClusterReport struct {
 	Nodes     int
 	Workloads int
 	Body      map[string]any
+	Gzipped   bool
 }
 
 // Core is the fake server.
@@ -114,6 +119,14 @@ type Core struct {
 
 	// ClusterReports are the accepted POST /cluster bodies.
 	ClusterReports []ClusterReport
+	// Gzip is how /checkin and /cluster treat a gzip body: GzipAccept (core
+	// from EAOS-320's follow-up on), GzipUnsupported (a 415), or GzipUnknown
+	// (a core from before: it parses the gzip bytes as JSON and answers 400).
+	Gzip GzipMode
+	// MaxDecodedBody is what a gzip body may inflate to (0: MaxDecoded).
+	MaxDecodedBody int
+	// GzipRefusals counts gzip bodies refused under Gzip.
+	GzipRefusals int
 	// ClusterRefusal, when set, is the status every POST /cluster answers
 	// (409 with sensor_not_cluster, 413 with sensor_payload_too_large).
 	ClusterRefusal int
@@ -405,8 +418,8 @@ func (c *Core) checkin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body map[string]any
-	if err := readJSON(r, &body); err != nil {
-		fail(w, 400, "Invalid request", nil)
+	gzipped, okBody := c.readSensorBody(w, r, &body)
+	if !okBody {
 		return
 	}
 	if !validHost(w, body) {
@@ -426,6 +439,7 @@ func (c *Core) checkin(w http.ResponseWriter, r *http.Request) {
 	c.Checkins = append(c.Checkins, Checkin{
 		SensorID: s.ID, Body: body, HasSoftware: has, Software: len(sw),
 		HasContainers: hasContainers, Containers: len(containers), Cluster: cluster,
+		Gzipped: gzipped,
 	})
 	var count any
 	if has {
@@ -529,8 +543,8 @@ func (c *Core) cluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body map[string]any
-	if err := readJSON(r, &body); err != nil {
-		fail(w, 400, "Invalid request", nil)
+	gzipped, okBody := c.readSensorBody(w, r, &body)
+	if !okBody {
 		return
 	}
 	if !s.Cluster || c.ClusterRefusal == 409 {
@@ -572,8 +586,82 @@ func (c *Core) cluster(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c.ClusterReports = append(c.ClusterReports, ClusterReport{SensorID: s.ID, Nodes: len(nodes), Workloads: len(workloads), Body: body})
+	c.ClusterReports = append(c.ClusterReports, ClusterReport{SensorID: s.ID, Nodes: len(nodes), Workloads: len(workloads), Body: body, Gzipped: gzipped})
 	ok(w, map[string]any{"ok": true, "nodes": len(nodes), "workloads": len(workloads), "stale": 0})
+}
+
+// GzipMode is how the fake treats a gzip request body.
+type GzipMode int
+
+// Gzip modes.
+const (
+	GzipAccept GzipMode = iota
+	GzipUnsupported
+	GzipUnknown
+)
+
+// MaxDecoded mirrors SENSOR_MAX_DECODED_BYTES.
+const MaxDecoded = 32 * 1024 * 1024
+
+// readSensorBody mirrors core's readSensorBody: identity or gzip (inflated to
+// at most MaxDecoded, else 413), anything else 415. It writes the error and
+// returns false when the body is refused. Caller holds c.mu.
+func (c *Core) readSensorBody(w http.ResponseWriter, r *http.Request, v any) (gzipped, ok bool) {
+	enc := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding")))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, c.MaxBody+1))
+	if err != nil {
+		fail(w, 400, "Invalid request", nil)
+		return false, false
+	}
+	switch {
+	case enc == "" || enc == "identity":
+	case enc == "gzip" && c.Gzip == GzipUnsupported, enc != "gzip":
+		c.GzipRefusals++
+		fail(w, 415, "Unsupported content encoding", map[string]any{"code": "sensor_unsupported_encoding"})
+		return false, false
+	case c.Gzip == GzipUnknown:
+		// An older core reads the compressed bytes as JSON.
+		c.GzipRefusals++
+	default:
+		zr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			fail(w, 400, "Body is not valid gzip", nil)
+			return true, false
+		}
+		limit := c.MaxDecodedBody
+		if limit <= 0 {
+			limit = MaxDecoded
+		}
+		inflated, err := io.ReadAll(io.LimitReader(zr, int64(limit)+1))
+		if err != nil {
+			fail(w, 400, "Body is not valid gzip", nil)
+			return true, false
+		}
+		if len(inflated) > limit {
+			fail(w, 413, "Payload too large", map[string]any{"code": "sensor_payload_too_large", "max_bytes": limit})
+			return true, false
+		}
+		raw, gzipped = inflated, true
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		fail(w, 400, "Invalid JSON body", nil)
+		return gzipped, false
+	}
+	return gzipped, true
+}
+
+// SetGzip sets how gzip bodies are treated.
+func (c *Core) SetGzip(m GzipMode) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Gzip = m
+}
+
+// Refusals returns how many gzip bodies were refused.
+func (c *Core) Refusals() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.GzipRefusals
 }
 
 // ClusterSnapshot returns a copy of the accepted cluster reports.

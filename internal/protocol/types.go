@@ -19,8 +19,12 @@ const (
 	MaxSoftwareName  = 500
 	MaxSoftwareVer   = 200
 	MaxPublisher     = 200
-	// MaxCheckinBytes is the server's declared check-in body cap (4 MiB).
+	// MaxCheckinBytes is the server's cap on a check-in body as sent: the
+	// gzip bytes when the body is compressed (4 MiB).
 	MaxCheckinBytes = 4 * 1024 * 1024
+	// MaxDecodedBytes is what a gzip body may inflate to on the server
+	// (SENSOR_MAX_DECODED_BYTES, 32 MiB); past it the server answers 413.
+	MaxDecodedBytes = 32 * 1024 * 1024
 	// MaxResults and MaxResultDetails bound a POST /results body.
 	MaxResults       = 500
 	MaxResultDetails = 4000
@@ -67,8 +71,8 @@ const (
 	MaxNamespacesWithoutPolicy = 100
 	MaxClusterAdminSubjects    = 100
 	MaxAdminSubject            = 300
-	// MaxClusterBytes is POST /cluster's body cap, the same 4 MiB as a
-	// check-in's.
+	// MaxClusterBytes is POST /cluster's body cap as sent, the same 4 MiB as
+	// a check-in's (and the same MaxDecodedBytes once inflated).
 	MaxClusterBytes = MaxCheckinBytes
 )
 
@@ -184,8 +188,8 @@ type ContainerItem struct {
 }
 
 // ClusterSummary is `cluster` in a cluster sensor's check-in: the cluster's
-// own facts, sent on every check-in because it replaces what the server
-// holds.
+// own facts. A check-in without it leaves the last stored summary in place,
+// so the sensor omits it whenever it could not read every input.
 type ClusterSummary struct {
 	Version                        string   `json:"version"`
 	Platform                       *string  `json:"platform,omitempty"`

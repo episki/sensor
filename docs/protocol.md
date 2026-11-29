@@ -16,6 +16,16 @@ double of the server side.
 - `User-Agent: episki-sensor/<version> (<os>; <arch>)`.
 - Request bodies are sent with `Content-Length` (never chunked), so the server
   can refuse an oversized body before reading it.
+- **gzip.** `POST /cluster` always, and `POST /checkin` when it carries
+  `software` or `containers`, are sent with `Content-Encoding: gzip`. The
+  4 MiB cap applies to the bytes on the wire (the compressed body), and the
+  server inflates at most 32 MiB (`SENSOR_MAX_DECODED_BYTES`; more is a 413).
+  The sensor checks both before sending. A server that answers a gzip body
+  with 415 `sensor_unsupported_encoding`, or with a 400 naming no field (how
+  a core from before gzip support fails to parse it), gets the same body
+  again uncompressed, under the 4 MiB cap, and every later body
+  uncompressed until its config (`policy_version`) changes. No other
+  encoding is ever sent.
 - Responses larger than 4 MiB are refused by the client.
 
 ## Credentials
@@ -54,8 +64,9 @@ The sensor branches on the HTTP status and, where present, `data.code`:
 | 422 | `collection_path_refused` (`data.reason`) | the server's own check refused a collected path for its profile | skip the file with that reason |
 | 409 | `sensor_rotate_requires_current_secret` | `/rotate` authenticated by the previous secret naming a `next_secret` that is not the current one, or a concurrent rotation won | discard the pending secret, log, retry rotation in an hour |
 | 409 | `sensor_not_cluster` | `POST /cluster` from a sensor whose asset is not a `k8s_cluster` | log, keep checking in, try the report again in 6 hours |
-| 413 | `sensor_payload_too_large` | check-in body over 4 MiB | resend this check-in **without** `software` and `containers` (heartbeat); try them again when their queries next run |
-| 413 | `sensor_payload_too_large` | `POST /cluster` body over 4 MiB | log, keep checking in, try the report again in 6 hours |
+| 415 | `sensor_unsupported_encoding` | a gzip body to a server that does not take it | resend uncompressed; stay uncompressed until the server's config changes |
+| 413 | `sensor_payload_too_large` | check-in body over 4 MiB on the wire, or over 32 MiB inflated | resend this check-in **without** `software` and `containers` (heartbeat); try them again when their queries next run |
+| 413 | `sensor_payload_too_large` | `POST /cluster` body over 4 MiB on the wire, or over 32 MiB inflated | log, keep checking in, try the report again in 6 hours |
 | 429 | – | enroll rate limit (20/min per IP) | enroll retries with backoff |
 | 501 | `sensor_results_not_implemented` | `/results` on a server from before EAOS-317 | stop sending results; try again after the server's `policy_version` changes |
 | 5xx / network | – | – | exponential backoff with jitter (10 s doubling to 30 min) |
@@ -157,7 +168,8 @@ Every query is checked by the local guard before it runs
   successfully, and never sends an empty list because osquery is missing or a
   query failed.
 - At most 20 000 items; `name` ≤ 500, `version` ≤ 200, `publisher` ≤ 200
-  characters; `installed_at` RFC 3339 with offset. The whole body ≤ 4 MiB.
+  characters; `installed_at` RFC 3339 with offset. The body ≤ 4 MiB as sent
+  (gzipped, see *Transport*) and ≤ 32 MiB inflated.
 - **`containers`** (EAOS-320) follows the same rule: omitted = untouched; a
   list (even `[]`) = every Docker container on the host, and whatever it no
   longer names is marked stale server-side. See *Docker containers* below for
@@ -415,8 +427,9 @@ stale, so a report is only ever sent whole.
       "host_pid": false, "host_ipc": false } ] }
 ```
 
-- At most 5 000 nodes and 15 000 workloads; the body ≤ 4 MiB. Over any of
-  these the sensor sends nothing that cycle and logs why.
+- At most 5 000 nodes and 15 000 workloads; the body is gzipped, ≤ 4 MiB as
+  sent and ≤ 32 MiB inflated. Over any of these the sensor sends nothing
+  that cycle and logs why.
 - `uid` is the object's Kubernetes UID. Node strings: `provider_id` ≤ 1024,
   `os_image` ≤ 200, `kernel_version` ≤ 100, `kubelet_version` ≤ 64,
   `container_runtime` ≤ 100, `architecture` ≤ 32, `internal_ips` ≤ 16
@@ -467,10 +480,11 @@ and every check-in carries `cluster`:
   ClusterRoleBindings to `cluster-admin` or `admin` and of RoleBindings to
   `cluster-admin`, as `User:name`, `Group:name` or
   `ServiceAccount:namespace/name`, sorted, at most 100, each ≤ 300.
-- The summary replaces what the server holds, so it is sent only when every
-  input to it (version, nodes, every workload kind, namespaces, network
-  policies, both binding kinds) was read. Otherwise the check-in goes out
-  without `cluster`, and the problem is logged and shown in `status`.
+- The summary is sent only when every input to it (version, nodes, every
+  workload kind, namespaces, network policies, both binding kinds) was read.
+  Otherwise the check-in still goes out, without `cluster`, and the server
+  keeps the last summary it stored: stale for a cycle rather than wrong. The
+  problem is logged and shown in `status`.
 - If the cluster's identity cannot be read, there is no check-in that cycle
   (backoff). If it differs from the one the credentials were issued for, the
   sensor refuses to report.

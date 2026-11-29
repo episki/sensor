@@ -440,6 +440,8 @@ func (s *Sensor) fetchConfig(ctx context.Context) error {
 	}
 	s.cfg = cfg
 	s.state.PolicyVersion = cfg.PolicyVersion
+	// A changed config may come from an upgraded server that now takes gzip.
+	s.client.ResetCompression()
 	// A new config may come with a server that now takes results.
 	s.resultsUnsupported, s.state.ResultsUnsupported = false, false
 	s.postureDirty = true
@@ -750,7 +752,18 @@ func (s *Sensor) sendCheckin(ctx context.Context, req protocol.CheckinRequest) (
 		resp, e = s.client.Checkin(ctx, secret, req)
 		return e
 	})
+	s.noteCompression()
 	return resp, err
+}
+
+// noteCompression records, and logs once, that the server refused gzip and
+// large bodies now go out uncompressed.
+func (s *Sensor) noteCompression() {
+	refused := s.client.CompressionRefused()
+	if refused && !s.state.CompressionRefused {
+		s.d.Log.Warn("the server does not accept gzip bodies; sending them uncompressed (an older episki)")
+	}
+	s.state.CompressionRefused = refused
 }
 
 func (s *Sensor) saveState() {

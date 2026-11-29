@@ -152,6 +152,7 @@ func (s *Sensor) maybeReportCluster(ctx context.Context, snap *k8s.Snapshot) {
 		resp, e = s.client.Cluster(ctx, secret, *snap.Report)
 		return e
 	})
+	s.noteCompression()
 	switch {
 	case err == nil:
 		st.LastReportAt, st.LastReportNodes, st.LastReportWorkloads, st.ReportRefused = now, len(snap.Report.Nodes), len(snap.Report.Workloads), ""

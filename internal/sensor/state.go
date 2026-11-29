@@ -27,6 +27,9 @@ type State struct {
 	// Docker containers (EAOS-320): when the list last went out, and its size.
 	LastContainersSentAt time.Time `json:"last_containers_sent_at,omitzero"`
 	LastContainerCount   int       `json:"last_container_count,omitempty"`
+	// CompressionRefused: the server refused a gzip body, so large bodies go
+	// out uncompressed until its config changes.
+	CompressionRefused bool `json:"compression_refused,omitempty"`
 	// Cluster is set by an in-cluster sensor (`episki-sensor k8s`) only.
 	Cluster             *ClusterState `json:"cluster,omitempty"`
 	LastError           string        `json:"last_error,omitempty"`
