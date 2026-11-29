@@ -36,6 +36,11 @@ func one(t *testing.T, platform, check string, in Inputs) Result {
 
 func TestEvaluateReportsEverySensorCheckAndNeverTheServerOnes(t *testing.T) {
 	got := byID(Evaluate(Linux, Inputs{}, now))
+	for _, c := range Checks {
+		if _, ok := got[c.ID]; ok && c.EvaluatedBy == "server" {
+			t.Fatalf("%s is the server's and must never be reported", c.ID)
+		}
+	}
 	if _, ok := got["os_supported"]; ok {
 		t.Fatal("os_supported is the server's")
 	}
@@ -47,6 +52,20 @@ func TestEvaluateReportsEverySensorCheckAndNeverTheServerOnes(t *testing.T) {
 	}
 	if got["disk_encryption"].Status != Error {
 		t.Fatalf("a check whose queries never ran is an error, got %s", got["disk_encryption"].Status)
+	}
+	// On a cluster's platform every sensor check is na, and the cluster
+	// checks (the server's) are still never reported.
+	k8s := byID(Evaluate(Kubernetes, Inputs{}, now))
+	if len(k8s) != len(SensorChecks()) {
+		t.Fatalf("got %d results on kubernetes, want %d", len(k8s), len(SensorChecks()))
+	}
+	for id, r := range k8s {
+		if r.Status != NA {
+			t.Fatalf("%s on kubernetes must be na, got %s", id, r.Status)
+		}
+		if _, server := map[string]bool{"k8s_privileged_workloads": true, "k8s_network_policies": true, "k8s_cluster_admin": true}[id]; server {
+			t.Fatalf("%s is the server's and must never be reported", id)
+		}
 	}
 }
 

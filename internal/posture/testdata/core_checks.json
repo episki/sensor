@@ -115,5 +115,26 @@
         "user_groups"
       ]
     }
+  },
+  {
+    "id": "k8s_privileged_workloads",
+    "evaluated_by": "server",
+    "platforms": {
+      "kubernetes": []
+    }
+  },
+  {
+    "id": "k8s_network_policies",
+    "evaluated_by": "server",
+    "platforms": {
+      "kubernetes": []
+    }
+  },
+  {
+    "id": "k8s_cluster_admin",
+    "evaluated_by": "server",
+    "platforms": {
+      "kubernetes": []
+    }
   }
 ]
