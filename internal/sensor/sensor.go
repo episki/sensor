@@ -77,7 +77,8 @@ type Deps struct {
 	// (nil: DockerRunning, the default socket). osquery's docker tables
 	// return no rows, not an error, when there is no daemon, so without this
 	// a host without Docker would send an empty container list, which marks
-	// every container it ever reported stale.
+	// every container it ever reported stale. It is asked before and after
+	// the Docker queries run (docker.go).
 	DockerRunning func() bool
 	// Cluster, when set, makes this an in-cluster sensor (`episki-sensor
 	// k8s`): the cluster is the asset, osquery and file collection are not
@@ -126,10 +127,14 @@ type Sensor struct {
 	lastRun        map[string]time.Time
 	queryState     map[string]*QueryState
 	softwareDirty  bool
-	// containersDirty: the Docker container query ran successfully since the
-	// last check-in that carried containers.
+	// docker is the last Docker snapshot (docker.go); containersDirty says
+	// it has not gone out yet.
+	docker          *dockerSnapshot
 	containersDirty bool
 	unsaved         bool // rotated secret not yet persisted
+	// unpersisted: these credentials came from an enrollment whose save
+	// failed, so the store has never held them (cluster.go).
+	unpersisted bool
 	// Posture results (EAOS-317).
 	postureDirty       bool
 	lastResultsAt      time.Time
@@ -289,6 +294,12 @@ func (s *Sensor) recordError(err error) {
 //     not run, and the in-memory copy is kept for the next attempt.
 func (s *Sensor) ensureCreds() error {
 	c, err := s.d.Store.Load()
+	if s.creds != nil && s.unpersisted && err != nil {
+		// Enrolled, but the credentials never reached the store: the copy in
+		// memory is the only one. Keep it (the caller retries the save) rather
+		// than read the empty store as an uninstall and enroll again.
+		return nil
+	}
 	if s.creds != nil {
 		switch {
 		case err == nil && sameStoredCreds(c, s.creds):
@@ -336,7 +347,9 @@ func (s *Sensor) forgetIdentity() {
 	s.lastRun = map[string]time.Time{}
 	s.queryState = map[string]*QueryState{}
 	s.collections = map[string]*CollectionState{}
-	s.softwareDirty, s.containersDirty, s.unsaved = false, false, false
+	s.softwareDirty, s.unsaved, s.unpersisted = false, false, false
+	s.state.CredentialsUnsaved = false
+	s.dropDockerSnapshot()
 	s.nextRotateTry, s.nextClusterTry = time.Time{}, time.Time{}
 	s.backoff.Reset()
 	s.state.Server, s.state.SensorID, s.state.PolicyVersion = "", "", ""
@@ -419,10 +432,12 @@ func (s *Sensor) withAuth(fn func(secret string) error) error {
 func (s *Sensor) persist(why string) {
 	if err := s.d.Store.Save(s.creds); err != nil {
 		s.unsaved = true
+		s.state.CredentialsUnsaved = true
 		s.d.Log.Error("could not save credentials; keeping them in memory and retrying", "why", why, "err", err)
 		return
 	}
-	s.unsaved = false
+	s.unsaved, s.unpersisted = false, false
+	s.state.CredentialsUnsaved = false
 }
 
 func (s *Sensor) fetchConfig(ctx context.Context) error {
@@ -442,6 +457,9 @@ func (s *Sensor) fetchConfig(ctx context.Context) error {
 	s.state.PolicyVersion = cfg.PolicyVersion
 	// A changed config may come from an upgraded server that now takes gzip.
 	s.client.ResetCompression()
+	// Nor is a Docker snapshot taken under the old schedule sent under the
+	// new one: the Docker queries run again this cycle.
+	s.dropDockerSnapshot()
 	// A new config may come with a server that now takes results.
 	s.resultsUnsupported, s.state.ResultsUnsupported = false, false
 	s.postureDirty = true
@@ -539,32 +557,14 @@ func (s *Sensor) runDueQueries(ctx context.Context) {
 	seen := map[string]bool{}
 	for _, q := range s.cfg.Osquery.Schedule {
 		seen[q.Name] = true
-		qs := s.queryState[q.Name]
-		if qs == nil {
-			qs = &QueryState{Name: q.Name}
-			s.queryState[q.Name] = qs
+		if hostfacts.IsDockerQuery(q.Name) {
+			continue // run together, in runDocker
 		}
-		if !hostfacts.PlatformMatches(q.Platform) {
-			qs.Skipped = "platform " + q.Platform
+		qs, ok := s.runnable(q)
+		if !ok {
 			continue
 		}
-		if err := sqlguard.Check(q.Query); err != nil {
-			if qs.Refused == "" {
-				s.d.Log.Warn("refusing server query", "name", q.Name, "reason", err)
-			}
-			qs.Refused = err.Error()
-			continue
-		}
-		qs.Refused, qs.Skipped = "", ""
-		if !s.osqueryOK() {
-			qs.Skipped = "osquery unavailable"
-			continue
-		}
-		interval := time.Duration(q.Interval) * time.Second
-		if interval < MinQueryInterval {
-			interval = MinQueryInterval
-		}
-		if last, ok := s.lastRun[q.Name]; ok && now.Sub(last) < interval {
+		if !s.due(q, now) {
 			continue
 		}
 		rows, err := s.d.Runner.Run(ctx, q.Query)
@@ -589,11 +589,9 @@ func (s *Sensor) runDueQueries(ctx context.Context) {
 			if hostfacts.IsSoftwareQuery(q.Name) {
 				s.softwareDirty = true
 			}
-			if hostfacts.IsDockerContainerQuery(q.Name) {
-				s.containersDirty = true
-			}
 		}
 	}
+	s.runDocker(ctx, now)
 	for name := range s.queryState {
 		if !seen[name] {
 			delete(s.queryState, name)
@@ -603,12 +601,49 @@ func (s *Sensor) runDueQueries(ctx context.Context) {
 	}
 }
 
+// runnable records q's state and reports whether it may run here now: its
+// platform matches, the local guard allows it and osquery is available.
+func (s *Sensor) runnable(q protocol.ScheduledQuery) (*QueryState, bool) {
+	qs := s.queryState[q.Name]
+	if qs == nil {
+		qs = &QueryState{Name: q.Name}
+		s.queryState[q.Name] = qs
+	}
+	if !hostfacts.PlatformMatches(q.Platform) {
+		qs.Skipped = "platform " + q.Platform
+		return qs, false
+	}
+	if err := sqlguard.Check(q.Query); err != nil {
+		if qs.Refused == "" {
+			s.d.Log.Warn("refusing server query", "name", q.Name, "reason", err)
+		}
+		qs.Refused = err.Error()
+		return qs, false
+	}
+	qs.Refused, qs.Skipped = "", ""
+	if !s.osqueryOK() {
+		qs.Skipped = "osquery unavailable"
+		return qs, false
+	}
+	return qs, true
+}
+
+// due reports whether q's interval has elapsed since its last good run.
+func (s *Sensor) due(q protocol.ScheduledQuery, now time.Time) bool {
+	interval := time.Duration(q.Interval) * time.Second
+	if interval < MinQueryInterval {
+		interval = MinQueryInterval
+	}
+	last, ok := s.lastRun[q.Name]
+	return !ok || now.Sub(last) >= interval
+}
+
 func feedsCheckin(name string) bool {
 	switch name {
 	case hostfacts.QSystemInfo, hostfacts.QOSVersion, hostfacts.QInterfaceAddresses, hostfacts.QInterfaceDetails:
 		return true
 	}
-	return hostfacts.IsSoftwareQuery(name) || hostfacts.IsDockerQuery(name)
+	return hostfacts.IsSoftwareQuery(name)
 }
 
 // softwareReady: every software query that applies here has a fresh,
@@ -637,59 +672,6 @@ func (s *Sensor) softwareReady() bool {
 	return found
 }
 
-// containersReady: the container query ran successfully since the last
-// container list went out, and every Docker query that applies here (the
-// ports query included) holds a fresh, successful result. Like the software
-// list, a container list replaces the full set server-side, so anything less
-// sends nothing.
-func (s *Sensor) containersReady() bool {
-	if !s.containersDirty || !s.osqueryOK() || s.cfg == nil {
-		return false
-	}
-	found := false
-	for _, q := range s.cfg.Osquery.Schedule {
-		if !hostfacts.IsDockerQuery(q.Name) || !hostfacts.PlatformMatches(q.Platform) {
-			continue
-		}
-		qs := s.queryState[q.Name]
-		if qs == nil || qs.Refused != "" || qs.Error != "" {
-			return false
-		}
-		if _, ok := s.results[q.Name]; !ok {
-			return false
-		}
-		if hostfacts.IsDockerContainerQuery(q.Name) {
-			found = true
-		}
-	}
-	return found
-}
-
-// containers builds the container list, or nil when none should be sent: no
-// Docker daemon answers (osquery then returns no rows, which must not read
-// as "every container is gone"), or the host has more than the server's cap.
-func (s *Sensor) containers() *[]protocol.ContainerItem {
-	if !s.d.DockerRunning() {
-		s.d.Log.Debug("docker query ran but no Docker daemon answers; not sending containers")
-		s.containersDirty = false
-		return nil
-	}
-	var crow, prow []osquery.Row
-	for _, name := range hostfacts.DockerContainerQueries {
-		crow = append(crow, s.results[name]...)
-	}
-	for _, name := range hostfacts.DockerPortQueries {
-		prow = append(prow, s.results[name]...)
-	}
-	items, ok := hostfacts.Containers(crow, prow)
-	if !ok {
-		s.d.Log.Warn("more Docker containers than the server accepts; not sending the container list", "limit", protocol.MaxContainers)
-		s.containersDirty = false
-		return nil
-	}
-	return &items
-}
-
 func strPtr(s string) *string { return &s }
 
 func (s *Sensor) checkin(ctx context.Context) (*protocol.CheckinResponse, error) {
@@ -711,7 +693,7 @@ func (s *Sensor) checkin(ctx context.Context) (*protocol.CheckinResponse, error)
 		}
 		req.Software = &sw
 	}
-	if s.containersReady() {
+	if s.containersDirty {
 		req.Containers = s.containers()
 	}
 	sendingContainers := req.Containers != nil

@@ -196,6 +196,23 @@ func (s *Sensor) clusterEnroll(ctx context.Context) time.Duration {
 		return s.backoff.Next()
 	}
 	c, err := Enroll(ctx, EnrollOptions{Server: e.Server, Token: token, AllowInsecureLocalhost: e.AllowInsecureLocalhost, Host: &host}, s.d)
+	if errors.Is(err, ErrCredentialsNotSaved) && c != nil {
+		// The server enrolled this sensor (spending a token use and retiring
+		// the sensor before it). Enrolling again would spend another and
+		// retire this one, every cycle, so keep the issued credentials in
+		// memory for the life of the process and retry the save each cycle
+		// (Cycle's persist), with the failure in status.
+		origin, verr := protocol.ValidateServer(c.Server, c.AllowInsecureLocalhost)
+		if verr != nil {
+			s.recordError(fmt.Errorf("enrolling: %w", verr))
+			return s.backoff.Next()
+		}
+		s.creds, s.client = c, s.d.NewClient(origin)
+		s.unsaved, s.unpersisted = true, true
+		s.state.Server, s.state.SensorID, s.state.CredentialsUnsaved = origin, c.SensorID, true
+		s.recordError(fmt.Errorf("enrolled, but the credentials could not be saved; running on the copy in memory and retrying the save every cycle (a restart before it succeeds needs a new enrollment): %w", err))
+		return Jitter(5*time.Second, 0.5, s.d.Rand)
+	}
 	if err != nil {
 		s.recordError(fmt.Errorf("enrolling: %w", err))
 		if errors.Is(err, ErrTokenRefused) {

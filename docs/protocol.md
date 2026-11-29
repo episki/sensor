@@ -206,19 +206,28 @@ Linux and macOS.
 | `ports` ≤ 64 | the ports query | `port`, `protocol` (`type`), `host_ip`, `host_port` (omitted when 0: not published); duplicates dropped |
 | `network_mode` | – | not collected, never sent |
 
-The list is sent when:
+The two queries run together, as one collection: when the containers query
+is due, the ports query runs right after it in the same cycle, whatever its
+own interval, so a list is never joined with ports from another run. A
+config change (`policy_version`) discards any collection not yet sent and
+runs the queries again. The list is sent after a collection when:
 
-1. the containers query ran successfully since the last list went out, and
-   every Docker query in the schedule for this platform (the ports query
-   included) holds a fresh successful result — a failed or refused one means
-   no list, never a partial one;
-2. **a Docker daemon answers** on `/var/run/docker.sock` (the socket osquery
-   reads). osquery's docker tables return no rows, not an error, when there
-   is no daemon, so without this check a host without Docker would send `[]`
-   and mark every container it ever reported stale. The sensor connects and
-   closes at once, sending nothing;
+1. the containers query succeeded (a failed or refused one means no list,
+   and the query runs again next cycle);
+2. **a Docker daemon answered on `/var/run/docker.sock` (the socket osquery
+   reads) both before and after the queries ran.** osquery's docker tables
+   return no rows, not an error, when there is no daemon, so without this a
+   host without Docker would send `[]` and mark every container it ever
+   reported stale. The sensor connects and closes at once, sending nothing.
+   A daemon that stopped or started while the queries ran discards the
+   collection, and it is taken again next cycle;
 3. the host has at most 2 000 containers. Over that, nothing is sent (a
    truncated list would mark the rest stale) and a warning is logged.
+
+`ports` is filled only from a ports query that ran successfully in the same
+collection. When it failed, was refused or is not in the schedule, the list
+still goes out with no `ports` on any container, which the server reads as
+"ports not reported", not "no ports".
 
 The local guard refuses `env_variables` and `SELECT *` on `docker_containers`
 ([queries.md](queries.md)), so container environments can never be read.

@@ -2,6 +2,7 @@ package sensor
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -276,5 +277,45 @@ func TestClusterSensorFallsBackToPlainBodiesOnAnOlderCore(t *testing.T) {
 	s.Cycle(context.Background())
 	if r := h.core.ClusterSnapshot(); len(r) != 3 || !r[2].Gzipped || s.state.CompressionRefused {
 		t.Fatalf("gzip not tried again after a config refetch: %+v", r[len(r)-1].Gzipped)
+	}
+}
+
+// An enrollment whose credentials cannot be saved must not be repeated every
+// cycle: each one spends a token use and retires the sensor before it.
+func TestClusterEnrollmentWithAFailedSaveRunsFromMemory(t *testing.T) {
+	h := newClusterHarness(t)
+	h.store.FailSave = errors.New("read-only filesystem")
+	s := New(h.deps)
+	ctx := context.Background()
+	s.Cycle(ctx) // enrolls; the save fails
+	if len(h.core.Enrolled()) != 1 || !s.state.CredentialsUnsaved || s.state.LastError == "" {
+		t.Fatalf("enrollments=%d state=%+v", len(h.core.Enrolled()), s.state)
+	}
+	for i := 0; i < 3; i++ {
+		h.now = h.now.Add(15 * time.Minute)
+		s.Cycle(ctx)
+	}
+	if len(h.core.Enrolled()) != 1 {
+		t.Fatalf("enrolled %d times", len(h.core.Enrolled()))
+	}
+	if len(h.core.Snapshot()) != 3 || len(h.core.ClusterSnapshot()) != 3 {
+		t.Fatal("did not check in on the credentials held in memory")
+	}
+	if !s.state.CredentialsUnsaved {
+		t.Fatal("the failed save is not in status")
+	}
+	// Storage recovers: the next cycle saves them.
+	h.store.FailSave = nil
+	h.now = h.now.Add(15 * time.Minute)
+	s.Cycle(ctx)
+	if c, err := h.store.Load(); err != nil || c.SensorID != s.creds.SensorID || s.state.CredentialsUnsaved {
+		t.Fatalf("not saved after recovery: %v %+v", err, s.state)
+	}
+	// From here on a missing store is an uninstall again.
+	_ = h.store.Delete()
+	h.now = h.now.Add(15 * time.Minute)
+	s.Cycle(ctx)
+	if len(h.core.Enrolled()) != 2 {
+		t.Fatal("after a successful save, deleted credentials should lead to a new enrollment")
 	}
 }

@@ -35,8 +35,12 @@ type State struct {
 	LastError           string        `json:"last_error,omitempty"`
 	LastErrorAt         time.Time     `json:"last_error_at,omitzero"`
 	CredentialsRejected bool          `json:"credentials_rejected,omitempty"`
-	NextCheckinAt       time.Time     `json:"next_checkin_at,omitzero"`
-	LastRotatedAt       time.Time     `json:"last_rotated_at,omitzero"`
+	// CredentialsUnsaved: the credentials in memory could not be written to
+	// the store; the sensor keeps working with them and retries every cycle,
+	// but a restart before a save succeeds loses them.
+	CredentialsUnsaved bool      `json:"credentials_unsaved,omitempty"`
+	NextCheckinAt      time.Time `json:"next_checkin_at,omitzero"`
+	LastRotatedAt      time.Time `json:"last_rotated_at,omitzero"`
 	// Posture results (EAOS-317): when they were last sent, how many of each
 	// status, and whether the server answered that it does not take them yet.
 	LastResultsAt      time.Time      `json:"last_results_at,omitzero"`

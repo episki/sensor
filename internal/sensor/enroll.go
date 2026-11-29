@@ -31,6 +31,10 @@ const enrollAttempts = 4
 // ErrTokenRefused means the server refused the enrollment token.
 var ErrTokenRefused = errors.New("the server refused the enrollment token (unknown, expired, revoked or used up)")
 
+// ErrCredentialsNotSaved means the server enrolled the sensor but its
+// credentials could not be stored.
+var ErrCredentialsNotSaved = errors.New("credentials not saved")
+
 // ErrAlreadyEnrolled means credentials exist and Force was not set.
 var ErrAlreadyEnrolled = errors.New("this host is already enrolled (use --force to replace its credentials, or uninstall-credentials first)")
 
@@ -131,8 +135,11 @@ func enrollHost(ctx context.Context, o EnrollOptions, d Deps, origin string, hos
 	}
 	if err := d.Store.Save(c); err != nil {
 		// The server already counted the enrollment; without the secret the
-		// sensor cannot authenticate, so say exactly what happened.
-		return nil, fmt.Errorf("enrolled as sensor %s but could not store its secret (%w); revoke that sensor in episki and enroll again", resp.SensorID, err)
+		// sensor cannot authenticate, so say exactly what happened. The
+		// credentials are returned with the error so a long-running caller
+		// (a cluster sensor) can keep them in memory and retry the save
+		// rather than enroll again.
+		return c, fmt.Errorf("%w: enrolled as sensor %s but could not store its secret (%v); revoke that sensor in episki and enroll again", ErrCredentialsNotSaved, resp.SensorID, err)
 	}
 	d.Log.Info("enrolled", "sensor_id", resp.SensorID, "asset_id", resp.AssetID, "server", origin, "store", d.Store.Location())
 	return c, nil

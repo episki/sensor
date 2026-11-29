@@ -377,6 +377,9 @@ func cmdStatus(args []string, env Env) error {
 		if st.ResultsUnsupported {
 			fmt.Fprintf(tw, "results:\tthe server does not accept posture results yet\n")
 		}
+		if st.CredentialsUnsaved {
+			fmt.Fprintf(tw, "credentials_unsaved:\ttrue (running on credentials held in memory; check the state directory is writable)\n")
+		}
 		if st.CredentialsRejected {
 			fmt.Fprintf(tw, "credentials_rejected:\ttrue (re-enroll with a new token)\n")
 		}
