@@ -32,6 +32,7 @@ const usage = `episki-sensor: reports this device's inventory to episki, read-on
 Usage:
   episki-sensor enroll --server https://<episki origin> --token epe_...
   episki-sensor run
+  episki-sensor k8s --cluster-name <name>   (in-cluster Kubernetes collector)
   episki-sensor status [--json]
   episki-sensor queries [--json] [--fetch]
   episki-sensor version
@@ -47,6 +48,16 @@ Enroll flags:
   --token-file <path>      read the token from a file
   --insecure-localhost     allow http://localhost for development
   --force                  replace existing credentials
+
+k8s flags (one sensor per cluster, run in-cluster; see packaging/helm):
+  --server <origin>            episki origin (env EPISKI_SENSOR_SERVER)
+  --cluster-name <name>        the cluster's name in episki
+                               (env EPISKI_SENSOR_CLUSTER_NAME)
+  --cloud-resource-id <id>     EKS cluster ARN or AKS resource id, optional
+                               (env EPISKI_SENSOR_CLUSTER_CLOUD_RESOURCE_ID)
+  --token-file <path>          enrollment token, read whenever the sensor has
+                               no credentials (env EPISKI_SENSOR_ENROLL_TOKEN_FILE,
+                               or the token itself in EPISKI_SENSOR_ENROLL_TOKEN)
 `
 
 // Env is everything the CLI touches outside itself, injectable for tests.
@@ -95,6 +106,8 @@ func Main(args []string, env Env) int {
 		err = cmdEnroll(rest, env)
 	case "run":
 		err = cmdRun(rest, env)
+	case "k8s":
+		err = cmdK8s(rest, env)
 	case "status":
 		err = cmdStatus(rest, env)
 	case "queries":
@@ -346,10 +359,26 @@ func cmdStatus(args []string, env Env) error {
 		fmt.Fprintf(tw, "policy_version:\t%s\n", orDash(st.PolicyVersion))
 		fmt.Fprintf(tw, "last_checkin:\t%s\n", timeOrDash(st.LastCheckinAt))
 		fmt.Fprintf(tw, "next_checkin:\t%s\n", timeOrDash(st.NextCheckinAt))
-		fmt.Fprintf(tw, "last_software_sent:\t%s (%d packages)\n", timeOrDash(st.LastSoftwareSentAt), st.LastSoftwareCount)
+		if st.Cluster == nil {
+			fmt.Fprintf(tw, "last_software_sent:\t%s (%d packages)\n", timeOrDash(st.LastSoftwareSentAt), st.LastSoftwareCount)
+			fmt.Fprintf(tw, "last_containers_sent:\t%s (%d containers)\n", timeOrDash(st.LastContainersSentAt), st.LastContainerCount)
+		} else {
+			cs := st.Cluster
+			fmt.Fprintf(tw, "cluster:\t%s (%s), %d nodes, %d workloads listed, summary sent: %v\n", cs.Name, orDash(cs.Version), cs.Nodes, cs.Workloads, cs.SummarySent)
+			fmt.Fprintf(tw, "last_cluster_report:\t%s (%d nodes, %d workloads)\n", timeOrDash(cs.LastReportAt), cs.LastReportNodes, cs.LastReportWorkloads)
+			if cs.ReportRefused != "" {
+				fmt.Fprintf(tw, "cluster_report_refused:\t%s\n", cs.ReportRefused)
+			}
+			for _, p := range cs.Problems {
+				fmt.Fprintf(tw, "cluster_problem:\t%s\n", p)
+			}
+		}
 		fmt.Fprintf(tw, "last_results_sent:\t%s%s\n", timeOrDash(st.LastResultsAt), resultCounts(st.LastResultsCounts))
 		if st.ResultsUnsupported {
 			fmt.Fprintf(tw, "results:\tthe server does not accept posture results yet\n")
+		}
+		if st.CredentialsUnsaved {
+			fmt.Fprintf(tw, "credentials_unsaved:\ttrue (running on credentials held in memory; check the state directory is writable)\n")
 		}
 		if st.CredentialsRejected {
 			fmt.Fprintf(tw, "credentials_rejected:\ttrue (re-enroll with a new token)\n")
@@ -462,7 +491,7 @@ func cmdQueries(args []string, env Env) error {
 		}
 	}
 	if o.JSON {
-		out := map[string]any{"queries": lines, "denied_tables": sqlguard.DeniedTables(), "denied_patterns": sqlguard.DeniedPatterns()}
+		out := map[string]any{"queries": lines, "denied_tables": sqlguard.DeniedTables(), "denied_patterns": sqlguard.DeniedPatterns(), "denied_columns": sqlguard.DeniedColumns()}
 		if server != nil {
 			out["policy_version"] = server.PolicyVersion
 		}
@@ -498,6 +527,10 @@ func cmdQueries(args []string, env Env) error {
 		fmt.Fprintf(env.Stdout, "  %s\n", d)
 	}
 	fmt.Fprintf(env.Stdout, "  and any table matching: %s\n", strings.Join(sqlguard.DeniedPatterns(), ", "))
+	fmt.Fprintln(env.Stdout, "Columns it refuses to read:")
+	for _, d := range sqlguard.DeniedColumns() {
+		fmt.Fprintf(env.Stdout, "  %s\n", d)
+	}
 	return nil
 }
 

@@ -1,0 +1,34 @@
+# The sensor's whole access to the cluster: get / list / watch, cluster-wide,
+# on exactly what the collector reads (internal/k8s), and GET /version.
+# Never Secrets, never ConfigMaps, no subresources (pods/exec, pods/log,
+# nodes/proxy), no wildcards.
+#
+# packaging/helm/rbac_test.go parses the rules below and fails on any other
+# verb, a wildcard, Secrets or ConfigMaps, a resource the collector does not
+# read, or a path the collector reads that is not granted. Keep each rule in
+# this shape (flow lists, one key per line) with no template logic inside
+# `rules`, or the test refuses the file.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "episki-sensor.fullname" . }}
+  labels:
+    {{- include "episki-sensor.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces", "nodes", "pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterrolebindings", "rolebindings"]
+    verbs: ["get", "list", "watch"]
+  - nonResourceURLs: ["/version"]
+    verbs: ["get"]

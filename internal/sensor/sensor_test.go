@@ -24,6 +24,8 @@ type fakeRunner struct {
 	fail    map[string]error
 	big     bool
 	panic   bool
+	// docker and dockerPorts are what the Docker queries return.
+	docker, dockerPorts []osquery.Row
 }
 
 func (f *fakeRunner) Available() error {
@@ -48,6 +50,10 @@ func (f *fakeRunner) Run(_ context.Context, sql string) ([]osquery.Row, error) {
 		}
 	}
 	switch {
+	case strings.Contains(sql, "docker_container_ports"):
+		return append([]osquery.Row{}, f.dockerPorts...), nil
+	case strings.Contains(sql, "docker_containers"):
+		return append([]osquery.Row{}, f.docker...), nil
 	case strings.Contains(sql, "system_info"):
 		return []osquery.Row{{"hostname": "host-1", "uuid": "HW-UUID-1", "hardware_serial": "SER1"}}, nil
 	case strings.Contains(sql, "os_version"):
@@ -113,6 +119,8 @@ func newHarnessWithStore(t *testing.T, store creds.Store) *harness {
 		StateDir: t.TempDir(),
 		Now:      func() time.Time { return h.now },
 		Rand:     func() float64 { return 0 },
+		// No Docker unless a test says so: the real socket is the machine's.
+		DockerRunning: func() bool { return false },
 	}
 	if _, err := Enroll(context.Background(), EnrollOptions{Server: h.core.URL(), Token: token, AllowInsecureLocalhost: true}, h.deps); err != nil {
 		t.Fatal(err)
@@ -196,7 +204,8 @@ func TestCycleSnapshotThenHeartbeatThenSnapshot(t *testing.T) {
 func TestCheckin413DropsSoftware(t *testing.T) {
 	h := newHarness(t)
 	h.runner.big = true
-	h.core.MaxBody = 1500
+	// The snapshot is gzipped, so the server's 413 comes from inflating it.
+	h.core.MaxDecodedBody = 1500
 	s := New(h.deps)
 	s.Cycle(context.Background())
 	got := h.core.Snapshot()

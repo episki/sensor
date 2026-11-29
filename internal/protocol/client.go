@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/episki/sensor/internal/version"
@@ -75,6 +77,10 @@ func isLoopbackHost(h string) bool {
 type Client struct {
 	base string
 	http *http.Client
+	// plainOnly is set once the server refused a gzip body, so later bodies
+	// go out uncompressed without a refused attempt each time. Shared by
+	// copies (WithHTTPClient); ResetCompression clears it.
+	plainOnly *atomic.Bool
 }
 
 // NewClient builds a client for an origin already passed through ValidateServer.
@@ -83,7 +89,8 @@ func NewClient(origin string) *Client {
 	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	tr.Proxy = http.ProxyFromEnvironment
 	return &Client{
-		base: strings.TrimRight(origin, "/"),
+		plainOnly: &atomic.Bool{},
+		base:      strings.TrimRight(origin, "/"),
 		http: &http.Client{
 			Timeout:   60 * time.Second,
 			Transport: tr,
@@ -128,22 +135,92 @@ func (c *Client) Config(ctx context.Context, secret string) (*Config, error) {
 	return &out, nil
 }
 
-// Checkin sends a heartbeat and, when req.Software is set, the full package set.
-// A body over MaxCheckinBytes is not sent: it is reported as the same 413 the
-// server would return, so the caller has one path for both.
+// Checkin sends a heartbeat and, when req.Software or req.Containers is set,
+// those full sets. A check-in that carries either is gzipped (see postJSON).
+// A body over the server's caps is not sent: it is reported as the same 413
+// the server would return, so the caller has one path for both.
 func (c *Client) Checkin(ctx context.Context, secret string, req CheckinRequest) (*CheckinResponse, error) {
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
-	if len(body) > MaxCheckinBytes {
-		return nil, &APIError{Status: http.StatusRequestEntityTooLarge, Message: "Payload too large (client-side)", Code: CodePayloadTooLarge}
-	}
 	var out CheckinResponse
-	if err := c.doRaw(ctx, http.MethodPost, "/checkin", secret, body, &out); err != nil {
+	compress := req.Software != nil || req.Containers != nil
+	if err := c.postJSON(ctx, "/checkin", secret, req, compress, MaxCheckinBytes, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// Cluster sends a cluster sensor's full node and workload sets, gzipped.
+// Like Checkin, a body over the server's caps is not sent but reported as
+// the 413 the server would return.
+func (c *Client) Cluster(ctx context.Context, secret string, req ClusterReport) (*ClusterReportResponse, error) {
+	if len(req.Nodes) > MaxNodes || len(req.Workloads) > MaxWorkloads {
+		return nil, fmt.Errorf("cluster report over the server's caps (%d nodes, %d workloads)", MaxNodes, MaxWorkloads)
+	}
+	var out ClusterReportResponse
+	if err := c.postJSON(ctx, "/cluster", secret, req, true, MaxClusterBytes, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ResetCompression lets the next large body try gzip again after a server
+// refused it (the sensor calls it when the server's config changes, which an
+// upgrade does).
+func (c *Client) ResetCompression() { c.plainOnly.Store(false) }
+
+// CompressionRefused reports whether this client has fallen back to
+// uncompressed bodies.
+func (c *Client) CompressionRefused() bool { return c.plainOnly.Load() }
+
+func tooLarge() error {
+	return &APIError{Status: http.StatusRequestEntityTooLarge, Message: "Payload too large (client-side)", Code: CodePayloadTooLarge}
+}
+
+// postJSON posts in as JSON. With compress, the body goes out as
+// `Content-Encoding: gzip` and maxWire applies to the compressed bytes; the
+// server inflates it to at most MaxDecodedBytes. A server that refuses gzip
+// (415, or the 400 of a core that predates it) gets the same body again
+// uncompressed, under maxWire, and every later body uncompressed too.
+func (c *Client) postJSON(ctx context.Context, path, secret string, in any, compress bool, maxWire int, out any) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	if len(body) > MaxDecodedBytes {
+		return tooLarge()
+	}
+	if compress && !c.plainOnly.Load() {
+		gz, err := gzipBytes(body)
+		if err != nil {
+			return err
+		}
+		if len(gz) > maxWire {
+			return tooLarge()
+		}
+		err = c.doRaw(ctx, http.MethodPost, path, secret, gz, "gzip", out)
+		if !encodingRefused(err) {
+			return err
+		}
+		c.plainOnly.Store(true)
+	}
+	if len(body) > maxWire {
+		return tooLarge()
+	}
+	return c.doRaw(ctx, http.MethodPost, path, secret, body, "", out)
+}
+
+func gzipBytes(b []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := zw.Write(b); err != nil {
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // Results reports posture check results. At most MaxResults per call.
@@ -284,10 +361,10 @@ func (c *Client) do(ctx context.Context, method, path, secret string, in, out an
 			return err
 		}
 	}
-	return c.doRaw(ctx, method, path, secret, body, out)
+	return c.doRaw(ctx, method, path, secret, body, "", out)
 }
 
-func (c *Client) doRaw(ctx context.Context, method, path, secret string, body []byte, out any) error {
+func (c *Client) doRaw(ctx context.Context, method, path, secret string, body []byte, encoding string, out any) error {
 	var rdr io.Reader
 	if body != nil {
 		rdr = bytes.NewReader(body)
@@ -300,6 +377,9 @@ func (c *Client) doRaw(ctx context.Context, method, path, secret string, body []
 	req.Header.Set("User-Agent", version.UserAgent())
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if encoding != "" {
+		req.Header.Set("Content-Encoding", encoding)
 	}
 	if secret != "" {
 		req.Header.Set("Authorization", "Bearer "+secret)

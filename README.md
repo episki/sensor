@@ -26,6 +26,10 @@ install on your fleet.
 - **What it sends** is listed field by field in
   [docs/protocol.md](docs/protocol.md#hostfacts): host facts, the installed
   software list and posture results, to the one episki origin you enrolled with, over HTTPS.
+- **In Kubernetes, read-only and never Secrets.** `episki-sensor k8s` reads
+  the cluster through a ClusterRole that grants only get / list / watch on
+  the objects it reports, never Secrets or ConfigMaps, and a test fails the
+  build if that ever changes ([packaging/helm](packaging/helm/episki-sensor/README.md)).
 - **No remote actions.** Remediation, if it ever ships, will be off by
   default, approval-gated, signed, and blockable by local policy
   ([docs/protocol.md](docs/protocol.md#future-tasks-not-in-v1)).
@@ -41,6 +45,7 @@ install on your fleet.
 | sensor and osquery versions | the binaries | every check-in |
 | configuration files a collection profile names (text, ≤ 1 MiB each) | the file, read-only, under the hard deny and your host policy | on the profile's schedule; unchanged files are not re-sent |
 | posture results (status, details, facts such as a timeout or an admin count) | the posture queries, evaluated on the host | hourly |
+| Docker containers: id, name, image, state, privileged, start time, published ports (never their environment) | `docker_containers`, `docker_container_ports` (Linux, macOS), only when a Docker daemon answers | hourly |
 
 It also reports **posture**: disk encryption, screen lock, antivirus / EDR,
 password manager, automatic OS updates, firewall and local administrator
@@ -70,9 +75,24 @@ for full inventory; without it the sensor reports basic host facts only.
 **Windows:** unzip, then from an elevated PowerShell in that folder run
 `windows\install-service.ps1` (an MSI is planned).
 
-**Docker:** `ghcr.io/episki/sensor:<version>` (distroless, non-root). Note it
-reports the container's own facts; for a host's inventory install the package
-on the host.
+**Docker:** `ghcr.io/episki/sensor:<version>` (distroless, non-root). Run as
+`run` it reports the container's own facts; for a host's inventory install the
+package on the host. The same image runs the Kubernetes collector.
+
+**Kubernetes:** one sensor per cluster, from the Helm chart in
+[`packaging/helm/episki-sensor`](packaging/helm/episki-sensor/README.md). It
+runs `episki-sensor k8s` as a single-replica Deployment with a read-only
+ServiceAccount and reports the cluster (version, platform, a security
+summary), its nodes and its workloads (images, replicas, service account,
+privileged / host network / host PID / host IPC). The cluster becomes one
+asset in episki, its nodes and workloads its children.
+
+```sh
+kubectl -n episki create secret generic episki-enrollment --from-file=token=./token
+helm install episki-sensor ./packaging/helm/episki-sensor -n episki \
+  --set episki.url=https://<your episki origin> --set cluster.name=prod \
+  --set enrollment.existingSecret=episki-enrollment
+```
 
 ## Enroll
 

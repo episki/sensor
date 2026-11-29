@@ -73,6 +73,21 @@ type Deps struct {
 	// CollectionBudget bounds one cycle's file collection (zero:
 	// DefaultCollectionBudget).
 	CollectionBudget time.Duration
+	// DockerRunning reports whether a Docker daemon answers on this host
+	// (nil: DockerRunning, the default socket). osquery's docker tables
+	// return no rows, not an error, when there is no daemon, so without this
+	// a host without Docker would send an empty container list, which marks
+	// every container it ever reported stale. It is asked before and after
+	// the Docker queries run (docker.go).
+	DockerRunning func() bool
+	// Cluster, when set, makes this an in-cluster sensor (`episki-sensor
+	// k8s`): the cluster is the asset, osquery and file collection are not
+	// used, and each cycle also posts the node and workload sets
+	// (cluster.go).
+	Cluster ClusterSource
+	// ClusterEnroll is how a cluster sensor without credentials enrolls
+	// itself (nil: it waits, like a host sensor).
+	ClusterEnroll *ClusterEnrollment
 }
 
 func (d *Deps) fill() {
@@ -94,6 +109,9 @@ func (d *Deps) fill() {
 	if d.CollectFS == nil {
 		d.CollectFS = collect.NewOSFS("")
 	}
+	if d.DockerRunning == nil {
+		d.DockerRunning = DockerRunning
+	}
 }
 
 // Sensor holds the loop's in-memory state.
@@ -109,7 +127,14 @@ type Sensor struct {
 	lastRun        map[string]time.Time
 	queryState     map[string]*QueryState
 	softwareDirty  bool
-	unsaved        bool // rotated secret not yet persisted
+	// docker is the last Docker snapshot (docker.go); containersDirty says
+	// it has not gone out yet.
+	docker          *dockerSnapshot
+	containersDirty bool
+	unsaved         bool // rotated secret not yet persisted
+	// unpersisted: these credentials came from an enrollment whose save
+	// failed, so the store has never held them (cluster.go).
+	unpersisted bool
 	// Posture results (EAOS-317).
 	postureDirty       bool
 	lastResultsAt      time.Time
@@ -117,6 +142,9 @@ type Sensor struct {
 	nextRotateTry      time.Time
 	state              State
 	collections        map[string]*CollectionState // nil until seeded from state
+	// Cluster mode (cluster.go).
+	nextClusterTry time.Time
+	nextEnrollTry  time.Time
 }
 
 // New builds a sensor.
@@ -161,6 +189,9 @@ func (s *Sensor) safeCycle(ctx context.Context) (wait time.Duration) {
 
 // Cycle performs one cycle and returns how long to wait before the next.
 func (s *Sensor) Cycle(ctx context.Context) time.Duration {
+	if s.d.Cluster != nil {
+		return s.clusterCycle(ctx)
+	}
 	if err := s.ensureCreds(); err != nil {
 		if errors.Is(err, creds.ErrNotEnrolled) {
 			s.d.Log.Warn("not enrolled; waiting for credentials", "store", s.d.Store.Location())
@@ -263,6 +294,12 @@ func (s *Sensor) recordError(err error) {
 //     not run, and the in-memory copy is kept for the next attempt.
 func (s *Sensor) ensureCreds() error {
 	c, err := s.d.Store.Load()
+	if s.creds != nil && s.unpersisted && err != nil {
+		// Enrolled, but the credentials never reached the store: the copy in
+		// memory is the only one. Keep it (the caller retries the save) rather
+		// than read the empty store as an uninstall and enroll again.
+		return nil
+	}
 	if s.creds != nil {
 		switch {
 		case err == nil && sameStoredCreds(c, s.creds):
@@ -310,8 +347,10 @@ func (s *Sensor) forgetIdentity() {
 	s.lastRun = map[string]time.Time{}
 	s.queryState = map[string]*QueryState{}
 	s.collections = map[string]*CollectionState{}
-	s.softwareDirty, s.unsaved = false, false
-	s.nextRotateTry = time.Time{}
+	s.softwareDirty, s.unsaved, s.unpersisted = false, false, false
+	s.state.CredentialsUnsaved = false
+	s.dropDockerSnapshot()
+	s.nextRotateTry, s.nextClusterTry = time.Time{}, time.Time{}
 	s.backoff.Reset()
 	s.state.Server, s.state.SensorID, s.state.PolicyVersion = "", "", ""
 	s.state.CredentialsRejected = false
@@ -393,10 +432,12 @@ func (s *Sensor) withAuth(fn func(secret string) error) error {
 func (s *Sensor) persist(why string) {
 	if err := s.d.Store.Save(s.creds); err != nil {
 		s.unsaved = true
+		s.state.CredentialsUnsaved = true
 		s.d.Log.Error("could not save credentials; keeping them in memory and retrying", "why", why, "err", err)
 		return
 	}
-	s.unsaved = false
+	s.unsaved, s.unpersisted = false, false
+	s.state.CredentialsUnsaved = false
 }
 
 func (s *Sensor) fetchConfig(ctx context.Context) error {
@@ -414,6 +455,11 @@ func (s *Sensor) fetchConfig(ctx context.Context) error {
 	}
 	s.cfg = cfg
 	s.state.PolicyVersion = cfg.PolicyVersion
+	// A changed config may come from an upgraded server that now takes gzip.
+	s.client.ResetCompression()
+	// Nor is a Docker snapshot taken under the old schedule sent under the
+	// new one: the Docker queries run again this cycle.
+	s.dropDockerSnapshot()
 	// A new config may come with a server that now takes results.
 	s.resultsUnsupported, s.state.ResultsUnsupported = false, false
 	s.postureDirty = true
@@ -511,32 +557,14 @@ func (s *Sensor) runDueQueries(ctx context.Context) {
 	seen := map[string]bool{}
 	for _, q := range s.cfg.Osquery.Schedule {
 		seen[q.Name] = true
-		qs := s.queryState[q.Name]
-		if qs == nil {
-			qs = &QueryState{Name: q.Name}
-			s.queryState[q.Name] = qs
+		if hostfacts.IsDockerQuery(q.Name) {
+			continue // run together, in runDocker
 		}
-		if !hostfacts.PlatformMatches(q.Platform) {
-			qs.Skipped = "platform " + q.Platform
+		qs, ok := s.runnable(q)
+		if !ok {
 			continue
 		}
-		if err := sqlguard.Check(q.Query); err != nil {
-			if qs.Refused == "" {
-				s.d.Log.Warn("refusing server query", "name", q.Name, "reason", err)
-			}
-			qs.Refused = err.Error()
-			continue
-		}
-		qs.Refused, qs.Skipped = "", ""
-		if !s.osqueryOK() {
-			qs.Skipped = "osquery unavailable"
-			continue
-		}
-		interval := time.Duration(q.Interval) * time.Second
-		if interval < MinQueryInterval {
-			interval = MinQueryInterval
-		}
-		if last, ok := s.lastRun[q.Name]; ok && now.Sub(last) < interval {
+		if !s.due(q, now) {
 			continue
 		}
 		rows, err := s.d.Runner.Run(ctx, q.Query)
@@ -563,6 +591,7 @@ func (s *Sensor) runDueQueries(ctx context.Context) {
 			}
 		}
 	}
+	s.runDocker(ctx, now)
 	for name := range s.queryState {
 		if !seen[name] {
 			delete(s.queryState, name)
@@ -570,6 +599,43 @@ func (s *Sensor) runDueQueries(ctx context.Context) {
 			delete(s.results, name)
 		}
 	}
+}
+
+// runnable records q's state and reports whether it may run here now: its
+// platform matches, the local guard allows it and osquery is available.
+func (s *Sensor) runnable(q protocol.ScheduledQuery) (*QueryState, bool) {
+	qs := s.queryState[q.Name]
+	if qs == nil {
+		qs = &QueryState{Name: q.Name}
+		s.queryState[q.Name] = qs
+	}
+	if !hostfacts.PlatformMatches(q.Platform) {
+		qs.Skipped = "platform " + q.Platform
+		return qs, false
+	}
+	if err := sqlguard.Check(q.Query); err != nil {
+		if qs.Refused == "" {
+			s.d.Log.Warn("refusing server query", "name", q.Name, "reason", err)
+		}
+		qs.Refused = err.Error()
+		return qs, false
+	}
+	qs.Refused, qs.Skipped = "", ""
+	if !s.osqueryOK() {
+		qs.Skipped = "osquery unavailable"
+		return qs, false
+	}
+	return qs, true
+}
+
+// due reports whether q's interval has elapsed since its last good run.
+func (s *Sensor) due(q protocol.ScheduledQuery, now time.Time) bool {
+	interval := time.Duration(q.Interval) * time.Second
+	if interval < MinQueryInterval {
+		interval = MinQueryInterval
+	}
+	last, ok := s.lastRun[q.Name]
+	return !ok || now.Sub(last) >= interval
 }
 
 func feedsCheckin(name string) bool {
@@ -627,21 +693,19 @@ func (s *Sensor) checkin(ctx context.Context) (*protocol.CheckinResponse, error)
 		}
 		req.Software = &sw
 	}
-
-	var resp *protocol.CheckinResponse
-	send := func() error {
-		return s.withAuth(func(secret string) error {
-			var e error
-			resp, e = s.client.Checkin(ctx, secret, req)
-			return e
-		})
+	if s.containersDirty {
+		req.Containers = s.containers()
 	}
-	err := send()
-	if err != nil && sending && protocol.IsPayloadTooLarge(err) {
-		s.d.Log.Warn("check-in too large for the server; checking in without the software list this time", "software", len(*req.Software))
-		req.Software, sending = nil, false
-		s.softwareDirty = false // try again when the software queries next run
-		err = send()
+	sendingContainers := req.Containers != nil
+
+	resp, err := s.sendCheckin(ctx, req)
+	if err != nil && (sending || sendingContainers) && protocol.IsPayloadTooLarge(err) {
+		s.d.Log.Warn("check-in too large for the server; checking in without the software and container lists this time", "software", sending, "containers", sendingContainers)
+		req.Software, req.Containers = nil, nil
+		sending, sendingContainers = false, false
+		// Try again when the queries next run.
+		s.softwareDirty, s.containersDirty = false, false
+		resp, err = s.sendCheckin(ctx, req)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("check-in: %w", err)
@@ -653,8 +717,35 @@ func (s *Sensor) checkin(ctx context.Context) (*protocol.CheckinResponse, error)
 		s.state.LastSoftwareSentAt = now
 		s.state.LastSoftwareCount = len(*req.Software)
 	}
-	s.d.Log.Info("checked in", "software_sent", sending, "osquery", s.osqueryOK())
+	if sendingContainers {
+		s.containersDirty = false
+		s.state.LastContainersSentAt = now
+		s.state.LastContainerCount = len(*req.Containers)
+	}
+	s.d.Log.Info("checked in", "software_sent", sending, "containers_sent", sendingContainers, "osquery", s.osqueryOK())
 	return resp, nil
+}
+
+// sendCheckin posts one check-in under withAuth.
+func (s *Sensor) sendCheckin(ctx context.Context, req protocol.CheckinRequest) (*protocol.CheckinResponse, error) {
+	var resp *protocol.CheckinResponse
+	err := s.withAuth(func(secret string) error {
+		var e error
+		resp, e = s.client.Checkin(ctx, secret, req)
+		return e
+	})
+	s.noteCompression()
+	return resp, err
+}
+
+// noteCompression records, and logs once, that the server refused gzip and
+// large bodies now go out uncompressed.
+func (s *Sensor) noteCompression() {
+	refused := s.client.CompressionRefused()
+	if refused && !s.state.CompressionRefused {
+		s.d.Log.Warn("the server does not accept gzip bodies; sending them uncompressed (an older episki)")
+	}
+	s.state.CompressionRefused = refused
 }
 
 func (s *Sensor) saveState() {

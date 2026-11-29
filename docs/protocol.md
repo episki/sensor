@@ -16,6 +16,16 @@ double of the server side.
 - `User-Agent: episki-sensor/<version> (<os>; <arch>)`.
 - Request bodies are sent with `Content-Length` (never chunked), so the server
   can refuse an oversized body before reading it.
+- **gzip.** `POST /cluster` always, and `POST /checkin` when it carries
+  `software` or `containers`, are sent with `Content-Encoding: gzip`. The
+  4 MiB cap applies to the bytes on the wire (the compressed body), and the
+  server inflates at most 32 MiB (`SENSOR_MAX_DECODED_BYTES`; more is a 413).
+  The sensor checks both before sending. A server that answers a gzip body
+  with 415 `sensor_unsupported_encoding`, or with a 400 naming no field (how
+  a core from before gzip support fails to parse it), gets the same body
+  again uncompressed, under the 4 MiB cap, and every later body
+  uncompressed until its config (`policy_version`) changes. No other
+  encoding is ever sent.
 - Responses larger than 4 MiB are refused by the client.
 
 ## Credentials
@@ -53,7 +63,10 @@ The sensor branches on the HTTP status and, where present, `data.code`:
 | 404 | `collection_profile_not_found` | a collection names a profile that was removed or no longer applies | stop that run, drop its report, refetch the config |
 | 422 | `collection_path_refused` (`data.reason`) | the server's own check refused a collected path for its profile | skip the file with that reason |
 | 409 | `sensor_rotate_requires_current_secret` | `/rotate` authenticated by the previous secret naming a `next_secret` that is not the current one, or a concurrent rotation won | discard the pending secret, log, retry rotation in an hour |
-| 413 | `sensor_payload_too_large` | check-in body over 4 MiB | resend this check-in **without** `software` (heartbeat); try the snapshot again when the software queries next run |
+| 409 | `sensor_not_cluster` | `POST /cluster` from a sensor whose asset is not a `k8s_cluster` | log, keep checking in, try the report again in 6 hours |
+| 415 | `sensor_unsupported_encoding` | a gzip body to a server that does not take it | resend uncompressed; stay uncompressed until the server's config changes |
+| 413 | `sensor_payload_too_large` | check-in body over 4 MiB on the wire, or over 32 MiB inflated | resend this check-in **without** `software` and `containers` (heartbeat); try them again when their queries next run |
+| 413 | `sensor_payload_too_large` | `POST /cluster` body over 4 MiB on the wire, or over 32 MiB inflated | log, keep checking in, try the report again in 6 hours |
 | 429 | – | enroll rate limit (20/min per IP) | enroll retries with backoff |
 | 501 | `sensor_results_not_implemented` | `/results` on a server from before EAOS-317 | stop sending results; try again after the server's `policy_version` changes |
 | 5xx / network | – | – | exponential backoff with jitter (10 s doubling to 30 min) |
@@ -138,6 +151,12 @@ Every query is checked by the local guard before it runs
   "software": [
     { "name": "curl", "version": "8.5.0", "publisher": "Ubuntu Developers",
       "installed_at": "2024-01-15T00:00:00Z" }
+  ],
+  "containers": [
+    { "id": "<64 hex>", "name": "/web", "image": "nginx:1.27",
+      "image_id": "sha256:…", "state": "running", "privileged": false,
+      "started_at": "2026-11-28T10:11:12Z",
+      "ports": [ { "port": 80, "protocol": "tcp", "host_ip": "0.0.0.0", "host_port": 8080 } ] }
   ]
 }
 ```
@@ -149,18 +168,69 @@ Every query is checked by the local guard before it runs
   successfully, and never sends an empty list because osquery is missing or a
   query failed.
 - At most 20 000 items; `name` ≤ 500, `version` ≤ 200, `publisher` ≤ 200
-  characters; `installed_at` RFC 3339 with offset. The whole body ≤ 4 MiB.
+  characters; `installed_at` RFC 3339 with offset. The body ≤ 4 MiB as sent
+  (gzipped, see *Transport*) and ≤ 32 MiB inflated.
+- **`containers`** (EAOS-320) follows the same rule: omitted = untouched; a
+  list (even `[]`) = every Docker container on the host, and whatever it no
+  longer names is marked stale server-side. See *Docker containers* below for
+  when the sensor sends it.
+- **`cluster`** is sent only by a cluster sensor, on every check-in: see
+  *Kubernetes (`episki-sensor k8s`)*.
 
 Response `200`:
 
 ```json
-{ "ok": true, "asset_id": "uuid", "software_count": 412,
+{ "ok": true, "asset_id": "uuid", "software_count": 412, "container_count": 3,
   "next_checkin_seconds": 900, "policy_version": "episki-baseline-…" }
 ```
 
-`software_count` is `null` for a heartbeat. The next check-in is scheduled
-after `next_checkin_seconds` (±10 % jitter, floored at 60 s, capped at 24 h;
-a local `checkin_interval_seconds` may lengthen but never shorten it).
+`software_count` is `null` for a heartbeat; `container_count` is present only
+when `containers` was sent. The next check-in is scheduled after
+`next_checkin_seconds` (±10 % jitter, floored at 60 s, capped at 24 h; a local
+`checkin_interval_seconds` may lengthen but never shorten it).
+
+#### Docker containers
+
+From the pack's `docker_containers` / `docker_containers_darwin` (`SELECT id,
+name, image, image_id, state, privileged, started_at FROM docker_containers`)
+joined by `id` with `docker_container_ports` / `docker_container_ports_darwin`
+(`SELECT id, type, port, host_ip, host_port FROM docker_container_ports`),
+Linux and macOS.
+
+| Field | From | Notes |
+|---|---|---|
+| `id` (required) | `id` | 12–64 hex, lowercased; a row without one is dropped |
+| `name` ≤ 255, `image` ≤ 500, `image_id` ≤ 200, `state` ≤ 32 | same columns | omitted when empty |
+| `privileged` | `privileged` | osquery's `1` / `0` as a boolean; anything else omitted |
+| `started_at` | `started_at` | RFC 3339 UTC; Docker's string or unix seconds; the zero time (never started) omitted |
+| `ports` ≤ 64 | the ports query | `port`, `protocol` (`type`), `host_ip`, `host_port` (omitted when 0: not published); duplicates dropped |
+| `network_mode` | – | not collected, never sent |
+
+The two queries run together, as one collection: when the containers query
+is due, the ports query runs right after it in the same cycle, whatever its
+own interval, so a list is never joined with ports from another run. A
+config change (`policy_version`) discards any collection not yet sent and
+runs the queries again. The list is sent after a collection when:
+
+1. the containers query succeeded (a failed or refused one means no list,
+   and the query runs again next cycle);
+2. **a Docker daemon answered on `/var/run/docker.sock` (the socket osquery
+   reads) both before and after the queries ran.** osquery's docker tables
+   return no rows, not an error, when there is no daemon, so without this a
+   host without Docker would send `[]` and mark every container it ever
+   reported stale. The sensor connects and closes at once, sending nothing.
+   A daemon that stopped or started while the queries ran discards the
+   collection, and it is taken again next cycle;
+3. the host has at most 2 000 containers. Over that, nothing is sent (a
+   truncated list would mark the rest stale) and a warning is logged.
+
+`ports` is filled only from a ports query that ran successfully in the same
+collection. When it failed, was refused or is not in the schedule, the list
+still goes out with no `ports` on any container, which the server reads as
+"ports not reported", not "no ports".
+
+The local guard refuses `env_variables` and `SELECT *` on `docker_containers`
+([queries.md](queries.md)), so container environments can never be read.
 
 ### `POST /api/sensor/v1/rotate`
 
@@ -345,6 +415,96 @@ whole-run skip (`host_policy_invalid`, `host_disabled`, `invalid_profile`) has
 `path: ""`. Returns `{ "ok": true, "run_id": "uuid" }`; `404
 collection_profile_not_found` drops the report.
 
+### `POST /api/sensor/v1/cluster`
+
+Sent by a cluster sensor (`episki-sensor k8s`) after each successful
+check-in: the cluster's full node and workload sets, which become child
+assets of the cluster's asset. Whatever a report no longer lists is marked
+stale, so a report is only ever sent whole.
+
+```json
+{ "nodes": [
+    { "uid": "uuid", "name": "ip-10-0-1-2.ec2.internal",
+      "provider_id": "aws:///us-east-1a/i-0abc…", "os_image": "Amazon Linux 2023",
+      "kernel_version": "6.1.0", "kubelet_version": "v1.30.4-eks-a737599",
+      "container_runtime": "containerd://1.7.11", "architecture": "amd64",
+      "internal_ips": ["10.0.1.2"], "ready": true } ],
+  "workloads": [
+    { "uid": "uuid", "kind": "Deployment", "namespace": "payments", "name": "api",
+      "images": ["registry.example.com/api:1.2"], "replicas": 3,
+      "service_account": "api", "privileged": false, "host_network": false,
+      "host_pid": false, "host_ipc": false } ] }
+```
+
+- At most 5 000 nodes and 15 000 workloads; the body is gzipped, ≤ 4 MiB as
+  sent and ≤ 32 MiB inflated. Over any of these the sensor sends nothing
+  that cycle and logs why.
+- `uid` is the object's Kubernetes UID. Node strings: `provider_id` ≤ 1024,
+  `os_image` ≤ 200, `kernel_version` ≤ 100, `kubelet_version` ≤ 64,
+  `container_runtime` ≤ 100, `architecture` ≤ 32, `internal_ips` ≤ 16
+  (InternalIP addresses only).
+- `kind` is `Deployment`, `StatefulSet`, `DaemonSet`, `CronJob`, `Job` (not
+  owned by a CronJob), `ReplicaSet` (owned by nothing) or `Pod` (owned by
+  nothing: a mirror pod is owned by its Node). `images` ≤ 50, unique, from
+  init, regular and ephemeral containers; `privileged` is true when any of
+  them sets `securityContext.privileged`; `replicas` is `spec.replicas`
+  (default 1) or, for a DaemonSet, `status.desiredNumberScheduled`;
+  `service_account` falls back to `default`.
+
+Response `200`: `{ "ok": true, "nodes": 2, "workloads": 7, "stale": 0 }`.
+`409 sensor_not_cluster` when the sensor's asset is not a `k8s_cluster`.
+
+### Kubernetes (`episki-sensor k8s`)
+
+One sensor per cluster, running in the cluster (`packaging/helm`), reading
+the API with a read-only ServiceAccount. It does not run osquery, posture
+checks or file collection; the server's `/config` is used only for the
+check-in interval and `policy_version`.
+
+Its `host` is the cluster:
+
+| Field | Value |
+|---|---|
+| `hostname` | the configured cluster name (Helm `cluster.name`) |
+| `hardware_uuid` | the `kube-system` namespace's UID: stable for the cluster's life, and what re-enrollment keys on |
+| `hardware_type` | `k8s_cluster` |
+| `os_family` | `other` |
+| `cloud_resource_id` | Helm `cluster.cloudResourceId` (EKS cluster ARN, AKS resource id), when set; checked against the server's pattern at startup |
+
+and every check-in carries `cluster`:
+
+```json
+{ "version": "v1.30.4-eks-a737599", "platform": "eks",
+  "node_count": 12, "workload_count": 140,
+  "privileged_workloads": 3, "host_network_workloads": 2,
+  "namespaces_without_network_policy": ["default", "kube-system"],
+  "cluster_admin_subjects": ["Group:system:masters", "ServiceAccount:ci/deployer"] }
+```
+
+- `version` is `/version`'s `gitVersion` (≤ 64); `platform` (`eks`, `gke`,
+  `aks`) is omitted when neither the version nor the nodes' provider ids say.
+- Counts cover every workload as defined above, even past the report's cap.
+- `namespaces_without_network_policy`: namespaces with no NetworkPolicy,
+  sorted, at most 100. `cluster_admin_subjects`: subjects of
+  ClusterRoleBindings to `cluster-admin` or `admin` and of RoleBindings to
+  `cluster-admin`, as `User:name`, `Group:name` or
+  `ServiceAccount:namespace/name`, sorted, at most 100, each ≤ 300.
+- The summary is sent only when every input to it (version, nodes, every
+  workload kind, namespaces, network policies, both binding kinds) was read.
+  Otherwise the check-in still goes out, without `cluster`, and the server
+  keeps the last summary it stored: stale for a cycle rather than wrong. The
+  problem is logged and shown in `status`.
+- If the cluster's identity cannot be read, there is no check-in that cycle
+  (backoff). If it differs from the one the credentials were issued for, the
+  sensor refuses to report.
+
+**Enrollment.** With no stored credentials the sensor enrolls itself with the
+token mounted from a Kubernetes Secret (re-read every attempt), as the
+cluster. It never re-enrolls while it holds credentials, even ones the server
+rejects: a revoked sensor stays revoked. A refused token is retried hourly.
+See the chart README for where credentials are kept and what that means for
+the token's expiry and use count.
+
 ## HostFacts
 
 | Field | Type | Source (osquery → native fallback) |
@@ -354,10 +514,11 @@ collection_profile_not_found` drops the report.
 | `serial_number` | string? | `system_info.hardware_serial` (placeholders like "To be filled by O.E.M." dropped) |
 | `os_family` | `macos`/`windows`/`linux`/`other` | Go's `runtime.GOOS` |
 | `os_name`, `os_version`, `os_build` (≤ 100) | string? | `os_version` → `/etc/os-release`, `SystemVersion.plist`, registry `CurrentVersion` |
-| `hardware_type` | `laptop`/`desktop`/`server`/`compute_instance`? | derived from model/vendor (MacBook → laptop; Linux on a cloud/VM vendor → compute_instance, else server); omitted otherwise |
+| `hardware_type` | `laptop`/`desktop`/`server`/`compute_instance`/`k8s_cluster`? | derived from model/vendor (MacBook → laptop; Linux on a cloud/VM vendor → compute_instance, else server); omitted otherwise |
 | `hardware_vendor`, `hardware_model` (≤ 200) | string? | `system_info` |
 | `mac_addresses` (≤ 64) | string[] | `interface_details.mac` → Go `net.Interfaces()`; all-zero/broadcast dropped |
 | `ip_addresses` (≤ 128) | string[] | `interface_addresses.address` → Go `net.Interfaces()`; loopback, link-local, multicast dropped; zone ids stripped |
+| `cloud_resource_id` (≤ 1024) | string? | cluster sensor only (see *Kubernetes*) |
 
 Unknown optional fields are omitted, never sent empty.
 
@@ -365,7 +526,7 @@ Unknown optional fields are omitted, never sent empty.
 
 | OS | Where | Protection |
 |---|---|---|
-| Linux, containers | `/var/lib/episki-sensor/credentials.json` | file `0600`, dir `0700`, owned by the sensor's user; refused if group/world-readable, a symlink, or owned by someone else |
+| Linux, containers, Kubernetes | `/var/lib/episki-sensor/credentials.json` (the chart: `/var/lib/episki-sensor/state/`, on a PVC or emptyDir) | file `0600`, dir `0700`, owned by the sensor's user; refused if group/world-readable, a symlink, or owned by someone else |
 | macOS | `/Library/Application Support/episki-sensor/credentials.json` | same as Linux (root). The sensor runs as a launchd daemon, which has no login keychain; the System keychain needs cgo or `/usr/bin/security`, and v1 does neither (see README *Security model*). |
 | Windows | `%ProgramData%\episki-sensor\credentials.dpapi` | directory and file owned by Administrators, DACL SYSTEM + Administrators only (protected, not inherited); a directory owned by another user or a junction is refused, as is a file anyone else may read or change; content encrypted with DPAPI (machine scope, fixed entropy) |
 
@@ -373,8 +534,8 @@ Unknown optional fields are omitted, never sent empty.
 
 ## Open server items
 
-None at the moment: file collection (EAOS-318) and posture results
-(EAOS-317) are both specified above.
+None at the moment: file collection (EAOS-318), posture results (EAOS-317)
+and containers / Kubernetes (EAOS-320) are all specified above.
 
 ## Future: tasks (not in v1)
 

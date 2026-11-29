@@ -19,12 +19,66 @@ const (
 	MaxSoftwareName  = 500
 	MaxSoftwareVer   = 200
 	MaxPublisher     = 200
-	// MaxCheckinBytes is the server's declared check-in body cap (4 MiB).
+	// MaxCheckinBytes is the server's cap on a check-in body as sent: the
+	// gzip bytes when the body is compressed (4 MiB).
 	MaxCheckinBytes = 4 * 1024 * 1024
+	// MaxDecodedBytes is what a gzip body may inflate to on the server
+	// (SENSOR_MAX_DECODED_BYTES, 32 MiB); past it the server answers 413.
+	MaxDecodedBytes = 32 * 1024 * 1024
 	// MaxResults and MaxResultDetails bound a POST /results body.
 	MaxResults       = 500
 	MaxResultDetails = 4000
+	// MaxCloudResourceID bounds host.cloud_resource_id.
+	MaxCloudResourceID = 1024
 )
+
+// Docker container bounds (containerItemSchema, EAOS-320).
+const (
+	MaxContainers         = 2000
+	MaxContainerName      = 255
+	MaxContainerImage     = 500
+	MaxContainerImageID   = 200
+	MaxContainerState     = 32
+	MaxContainerPorts     = 64
+	MaxPortProtocol       = 16
+	MaxPortHostIP         = 64
+	MinContainerIDLen     = 12
+	MaxContainerIDLen     = 64
+	MaxContainerStartedAt = 64
+)
+
+// Kubernetes bounds (clusterSummarySchema and clusterReportBodySchema,
+// EAOS-320).
+const (
+	MaxNodes          = 5000
+	MaxWorkloads      = 15000
+	MaxK8sName        = 253
+	MaxProviderID     = 1024
+	MaxNodeOSImage    = 200
+	MaxNodeKernel     = 100
+	MaxNodeKubelet    = 64
+	MaxNodeRuntime    = 100
+	MaxNodeArch       = 32
+	MaxNodeIPs        = 16
+	MaxWorkloadImages = 50
+	MaxImageRef       = 500
+	MaxReplicas       = 100000
+	// MaxClusterVersion and MaxClusterPlatform bound the summary's strings.
+	MaxClusterVersion  = 64
+	MaxClusterPlatform = 64
+	// MaxNamespacesWithoutPolicy and MaxClusterAdminSubjects cap the
+	// summary's lists; MaxAdminSubject bounds one subject.
+	MaxNamespacesWithoutPolicy = 100
+	MaxClusterAdminSubjects    = 100
+	MaxAdminSubject            = 300
+	// MaxClusterBytes is POST /cluster's body cap as sent, the same 4 MiB as
+	// a check-in's (and the same MaxDecodedBytes once inflated).
+	MaxClusterBytes = MaxCheckinBytes
+)
+
+// HardwareTypeK8sCluster is host.hardware_type for the in-cluster collector
+// (`episki-sensor k8s`): the asset is the cluster, not a machine.
+const HardwareTypeK8sCluster = "k8s_cluster"
 
 // OS families the server accepts in host.os_family.
 const (
@@ -48,6 +102,10 @@ type HostFacts struct {
 	HardwareModel  *string  `json:"hardware_model,omitempty"`
 	MACAddresses   []string `json:"mac_addresses,omitempty"`
 	IPAddresses    []string `json:"ip_addresses,omitempty"`
+	// CloudResourceID is set only by a cluster sensor: the EKS cluster ARN or
+	// AKS resource id it was installed with, so its asset merges with what
+	// the cloud sync found.
+	CloudResourceID *string `json:"cloud_resource_id,omitempty"`
 }
 
 // EnrollRequest is the body of POST /enroll.
@@ -108,13 +166,51 @@ type SoftwareItem struct {
 	InstalledAt *string `json:"installed_at,omitempty"` // RFC 3339
 }
 
+// ContainerPort is one port a Docker container publishes.
+type ContainerPort struct {
+	Port     int     `json:"port"`
+	Protocol *string `json:"protocol,omitempty"`
+	HostIP   *string `json:"host_ip,omitempty"`
+	HostPort *int    `json:"host_port,omitempty"`
+}
+
+// ContainerItem is one Docker container on the host (osquery
+// docker_containers joined with docker_container_ports by id).
+type ContainerItem struct {
+	ID         string          `json:"id"` // 12-64 hex
+	Name       *string         `json:"name,omitempty"`
+	Image      *string         `json:"image,omitempty"`
+	ImageID    *string         `json:"image_id,omitempty"`
+	State      *string         `json:"state,omitempty"`
+	Privileged *bool           `json:"privileged,omitempty"`
+	StartedAt  *string         `json:"started_at,omitempty"` // RFC 3339
+	Ports      []ContainerPort `json:"ports,omitempty"`
+}
+
+// ClusterSummary is `cluster` in a cluster sensor's check-in: the cluster's
+// own facts. A check-in without it leaves the last stored summary in place,
+// so the sensor omits it whenever it could not read every input.
+type ClusterSummary struct {
+	Version                        string   `json:"version"`
+	Platform                       *string  `json:"platform,omitempty"`
+	NodeCount                      int      `json:"node_count"`
+	WorkloadCount                  int      `json:"workload_count"`
+	PrivilegedWorkloads            int      `json:"privileged_workloads"`
+	HostNetworkWorkloads           int      `json:"host_network_workloads"`
+	NamespacesWithoutNetworkPolicy []string `json:"namespaces_without_network_policy"`
+	ClusterAdminSubjects           []string `json:"cluster_admin_subjects"`
+}
+
 // CheckinRequest is the body of POST /checkin. Software nil means a heartbeat
 // (packages untouched); a non-nil slice, even empty, replaces the full set.
+// Containers works the same way for the host's Docker containers.
 type CheckinRequest struct {
-	Host           HostFacts       `json:"host"`
-	SensorVersion  *string         `json:"sensor_version"`
-	OsqueryVersion *string         `json:"osquery_version"`
-	Software       *[]SoftwareItem `json:"software,omitempty"`
+	Host           HostFacts        `json:"host"`
+	SensorVersion  *string          `json:"sensor_version"`
+	OsqueryVersion *string          `json:"osquery_version"`
+	Software       *[]SoftwareItem  `json:"software,omitempty"`
+	Containers     *[]ContainerItem `json:"containers,omitempty"`
+	Cluster        *ClusterSummary  `json:"cluster,omitempty"`
 }
 
 // CheckinResponse is what POST /checkin returns.
@@ -122,8 +218,65 @@ type CheckinResponse struct {
 	OK                 bool   `json:"ok"`
 	AssetID            string `json:"asset_id"`
 	SoftwareCount      *int   `json:"software_count"`
+	ContainerCount     *int   `json:"container_count,omitempty"`
 	NextCheckinSeconds int    `json:"next_checkin_seconds"`
 	PolicyVersion      string `json:"policy_version"`
+}
+
+// ClusterNode is one Kubernetes node in POST /cluster.
+type ClusterNode struct {
+	UID              string   `json:"uid"`
+	Name             string   `json:"name"`
+	ProviderID       *string  `json:"provider_id,omitempty"`
+	OSImage          *string  `json:"os_image,omitempty"`
+	KernelVersion    *string  `json:"kernel_version,omitempty"`
+	KubeletVersion   *string  `json:"kubelet_version,omitempty"`
+	ContainerRuntime *string  `json:"container_runtime,omitempty"`
+	Architecture     *string  `json:"architecture,omitempty"`
+	InternalIPs      []string `json:"internal_ips,omitempty"`
+	Ready            *bool    `json:"ready,omitempty"`
+}
+
+// Workload kinds the server accepts.
+const (
+	KindDeployment  = "Deployment"
+	KindStatefulSet = "StatefulSet"
+	KindDaemonSet   = "DaemonSet"
+	KindReplicaSet  = "ReplicaSet"
+	KindJob         = "Job"
+	KindCronJob     = "CronJob"
+	KindPod         = "Pod"
+)
+
+// ClusterWorkload is one top-level workload in POST /cluster.
+type ClusterWorkload struct {
+	UID            string   `json:"uid"`
+	Kind           string   `json:"kind"`
+	Namespace      string   `json:"namespace"`
+	Name           string   `json:"name"`
+	Images         []string `json:"images"`
+	Replicas       *int     `json:"replicas,omitempty"`
+	ServiceAccount *string  `json:"service_account,omitempty"`
+	Privileged     bool     `json:"privileged"`
+	HostNetwork    bool     `json:"host_network"`
+	HostPID        bool     `json:"host_pid"`
+	HostIPC        bool     `json:"host_ipc"`
+}
+
+// ClusterReport is the body of POST /cluster: the cluster's full node and
+// workload sets. Whatever it no longer lists is marked stale server-side, so
+// it is only ever sent whole.
+type ClusterReport struct {
+	Nodes     []ClusterNode     `json:"nodes"`
+	Workloads []ClusterWorkload `json:"workloads"`
+}
+
+// ClusterReportResponse is what POST /cluster returns.
+type ClusterReportResponse struct {
+	OK        bool `json:"ok"`
+	Nodes     int  `json:"nodes"`
+	Workloads int  `json:"workloads"`
+	Stale     int  `json:"stale"`
 }
 
 // RotateRequest is the body of POST /rotate. NextSecret is the replacement the

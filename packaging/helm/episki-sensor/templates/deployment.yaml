@@ -1,0 +1,124 @@
+{{- if not (or .Values.enrollment.existingSecret .Values.enrollment.token) }}
+{{- fail "set enrollment.existingSecret (preferred) or enrollment.token" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "episki-sensor.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "episki-sensor.labels" . | nindent 4 }}
+spec:
+  # One sensor per cluster. Recreate, not RollingUpdate: two pods would be two
+  # reporters for one cluster, and the state volume is ReadWriteOnce.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "episki-sensor.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "episki-sensor.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "episki-sensor.fullname" . }}
+      # The collector authenticates to the API server with this token.
+      automountServiceAccountToken: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The state volume's root is made group-writable for 65532, and only
+        # when its ownership does not already match, so the kubelet never
+        # re-chmods the credentials file group-readable (the sensor refuses a
+        # credentials file anyone but its owner can read).
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sensor
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["k8s"]
+          env:
+            - name: EPISKI_SENSOR_SERVER
+              value: {{ required "episki.url is required (your episki origin, https)" .Values.episki.url | quote }}
+            - name: EPISKI_SENSOR_CLUSTER_NAME
+              value: {{ required "cluster.name is required" .Values.cluster.name | quote }}
+            {{- with .Values.cluster.cloudResourceId }}
+            - name: EPISKI_SENSOR_CLUSTER_CLOUD_RESOURCE_ID
+              value: {{ . | quote }}
+            {{- end }}
+            - name: EPISKI_SENSOR_ENROLL_TOKEN_FILE
+              value: /etc/episki-sensor/enrollment/token
+            # A directory the sensor creates (and owns, 0700) inside the
+            # volume: the volume's own root belongs to root.
+            - name: EPISKI_SENSOR_STATE_DIR
+              value: /var/lib/episki-sensor/state
+            - name: EPISKI_SENSOR_LOG_FORMAT
+              value: json
+            - name: EPISKI_SENSOR_LOG_LEVEL
+              value: {{ .Values.logLevel | quote }}
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/episki-sensor
+            - name: enrollment
+              mountPath: /etc/episki-sensor/enrollment
+              readOnly: true
+      volumes:
+        - name: state
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim | default (printf "%s-state" (include "episki-sensor.fullname" .)) }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: 16Mi
+          {{- end }}
+        # The enrollment token, mounted from its Secret by the kubelet. The
+        # sensor reads only this file; it never asks the API for a Secret.
+        - name: enrollment
+          secret:
+            secretName: {{ include "episki-sensor.tokenSecret" . }}
+            defaultMode: 0440
+            items:
+              - key: {{ include "episki-sensor.tokenKey" . }}
+                path: token
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -21,6 +21,8 @@ var baselinePack = []string{
 	"SELECT * FROM alf;",
 	"SELECT * FROM windows_security_center;",
 	"SELECT * FROM iptables;",
+	"SELECT id, name, image, image_id, state, privileged, started_at FROM docker_containers;",
+	"SELECT id, type, port, host_ip, host_port FROM docker_container_ports;",
 }
 
 func TestAllowsBaselinePack(t *testing.T) {
@@ -168,5 +170,26 @@ func TestAllowsDeniedNameAsValueInParentheses(t *testing.T) {
 		if err := Check(q); err != nil {
 			t.Errorf("Check(%q) = %v, want allowed", q, err)
 		}
+	}
+}
+
+// docker_containers is allowed by name only: its env_variables column holds
+// container environments, so neither the column nor `*` may be read.
+func TestRefusesDockerEnvironmentColumns(t *testing.T) {
+	for _, q := range []string{
+		"SELECT * FROM docker_containers;",
+		"SELECT id, env_variables FROM docker_containers;",
+		"SELECT id, \"ENV_VARIABLES\" FROM docker_containers;",
+		"SELECT c.* FROM docker_containers c;",
+		"SELECT count(*) FROM docker_containers;",
+		"SELECT * FROM (SELECT id FROM docker_containers);",
+		"SELECT env_variables FROM processes;",
+	} {
+		if err := Check(q); err == nil {
+			t.Errorf("Check(%q) allowed, want refused", q)
+		}
+	}
+	if len(DeniedColumns()) == 0 {
+		t.Fatal("DeniedColumns is empty")
 	}
 }

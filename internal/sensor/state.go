@@ -13,22 +13,34 @@ import (
 // State is what `run` writes after every cycle for `status` to read. It holds
 // no secrets and no query results, only counts and timestamps.
 type State struct {
-	UpdatedAt           time.Time `json:"updated_at"`
-	Server              string    `json:"server"`
-	SensorID            string    `json:"sensor_id"`
-	SensorVersion       string    `json:"sensor_version"`
-	OsqueryPath         string    `json:"osquery_path,omitempty"`
-	OsqueryVersion      string    `json:"osquery_version,omitempty"`
-	OsqueryError        string    `json:"osquery_error,omitempty"`
-	PolicyVersion       string    `json:"policy_version,omitempty"`
-	LastCheckinAt       time.Time `json:"last_checkin_at,omitzero"`
-	LastSoftwareSentAt  time.Time `json:"last_software_sent_at,omitzero"`
-	LastSoftwareCount   int       `json:"last_software_count,omitempty"`
-	LastError           string    `json:"last_error,omitempty"`
-	LastErrorAt         time.Time `json:"last_error_at,omitzero"`
-	CredentialsRejected bool      `json:"credentials_rejected,omitempty"`
-	NextCheckinAt       time.Time `json:"next_checkin_at,omitzero"`
-	LastRotatedAt       time.Time `json:"last_rotated_at,omitzero"`
+	UpdatedAt          time.Time `json:"updated_at"`
+	Server             string    `json:"server"`
+	SensorID           string    `json:"sensor_id"`
+	SensorVersion      string    `json:"sensor_version"`
+	OsqueryPath        string    `json:"osquery_path,omitempty"`
+	OsqueryVersion     string    `json:"osquery_version,omitempty"`
+	OsqueryError       string    `json:"osquery_error,omitempty"`
+	PolicyVersion      string    `json:"policy_version,omitempty"`
+	LastCheckinAt      time.Time `json:"last_checkin_at,omitzero"`
+	LastSoftwareSentAt time.Time `json:"last_software_sent_at,omitzero"`
+	LastSoftwareCount  int       `json:"last_software_count,omitempty"`
+	// Docker containers (EAOS-320): when the list last went out, and its size.
+	LastContainersSentAt time.Time `json:"last_containers_sent_at,omitzero"`
+	LastContainerCount   int       `json:"last_container_count,omitempty"`
+	// CompressionRefused: the server refused a gzip body, so large bodies go
+	// out uncompressed until its config changes.
+	CompressionRefused bool `json:"compression_refused,omitempty"`
+	// Cluster is set by an in-cluster sensor (`episki-sensor k8s`) only.
+	Cluster             *ClusterState `json:"cluster,omitempty"`
+	LastError           string        `json:"last_error,omitempty"`
+	LastErrorAt         time.Time     `json:"last_error_at,omitzero"`
+	CredentialsRejected bool          `json:"credentials_rejected,omitempty"`
+	// CredentialsUnsaved: the credentials in memory could not be written to
+	// the store; the sensor keeps working with them and retries every cycle,
+	// but a restart before a save succeeds loses them.
+	CredentialsUnsaved bool      `json:"credentials_unsaved,omitempty"`
+	NextCheckinAt      time.Time `json:"next_checkin_at,omitzero"`
+	LastRotatedAt      time.Time `json:"last_rotated_at,omitzero"`
 	// Posture results (EAOS-317): when they were last sent, how many of each
 	// status, and whether the server answered that it does not take them yet.
 	LastResultsAt      time.Time      `json:"last_results_at,omitzero"`

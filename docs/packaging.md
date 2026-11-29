@@ -11,7 +11,8 @@
 | Windows | MSI (`packaging/windows/episki-sensor.wxs`, WiX v4) | **TODO**: skeleton only, not built in CI |
 | Windows | Authenticode signing | **TODO** (EAOS-321); a gated placeholder step exists |
 | Linux amd64/arm64 | binaries, `.deb`, `.rpm` (nfpm) with a hardened systemd unit | done |
-| Docker | `ghcr.io/episki/sensor` multi-arch, distroless/static, non-root | done; reports the container's own facts (no osqueryi in the image) |
+| Docker | `ghcr.io/episki/sensor` multi-arch, distroless/static, non-root | done; `run` reports the container's own facts (no osqueryi in the image) |
+| Kubernetes | Helm chart `packaging/helm/episki-sensor` running the image as `episki-sensor k8s` (one per cluster) | done in-repo; not yet published to a chart repository. `go test ./packaging/helm/` checks the ClusterRole and renders the templates; run `helm lint` before a chart release |
 
 ## osqueryi
 

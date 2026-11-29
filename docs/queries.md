@@ -30,13 +30,15 @@ Today it is `episki-baseline`:
 | processes, processes_linux | `SELECT name, path FROM processes;` | 1 h | darwin; linux | running AV / EDR (posture; names and paths only, never command lines) |
 | xprotect_meta | `SELECT * FROM xprotect_meta;` | 6 h | darwin | built-in XProtect present (posture) |
 | users, groups, user_groups | `SELECT * FROM users;` etc. | 1 h | all | local administrator accounts (posture) |
+| docker_containers, docker_containers_darwin | `SELECT id, name, image, image_id, state, privileged, started_at FROM docker_containers;` | 1 h | linux; darwin | Docker containers (named columns: never `env_variables`) |
+| docker_container_ports, docker_container_ports_darwin | `SELECT id, type, port, host_ip, host_port FROM docker_container_ports;` | 1 h | linux; darwin | ports each container publishes |
 
 Before enrollment there is no server config, so the sensor runs four
 compiled-in identity queries (the first four rows above) to give the server a
 hardware UUID. They pass the same guard.
 
-What leaves the host is what the check-in carries (the host facts and
-software list) and, for posture, one result per check: its status, a sentence
+What leaves the host is what the check-in carries (the host facts, the
+software list and the Docker container list) and, for posture, one result per check: its status, a sentence
 of details and a few observed facts (a timeout, a count, product names, the
 local administrator usernames), all described in [protocol.md](protocol.md).
 The rows of posture queries never leave the host; `internal/posture` reduces
@@ -91,6 +93,11 @@ Denied tables:
 - **families:** `*_events` (process, file, socket, PowerShell… event
   tables), `*_envs`, `*history*` (browser and shell history), `*cookies*`,
   `*password*`, `*credential*`, `*secret*`, `pragma_*`, `sqlite_*`
+
+Denied columns: `env_variables` anywhere (`docker_containers` carries each
+container's environment in it), and `*` in any query that names
+`docker_containers`, which must list its columns. `count(*)` is refused there
+too; the match is coarse on purpose.
 
 `authorized_keys` is denied outright in v1: the table returns key material,
 and "metadata only" cannot be enforced at the table level. A metadata-only

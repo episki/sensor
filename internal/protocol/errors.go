@@ -20,6 +20,12 @@ const (
 	// CodeCollectionPathRefused: the server's own check of the path against
 	// the profile refused it (data.reason says why).
 	CodeCollectionPathRefused = "collection_path_refused"
+	// CodeSensorNotCluster: POST /cluster from a sensor whose asset is not a
+	// k8s_cluster.
+	CodeSensorNotCluster = "sensor_not_cluster"
+	// CodeUnsupportedEncoding: the server does not take this
+	// Content-Encoding (415).
+	CodeUnsupportedEncoding = "sensor_unsupported_encoding"
 )
 
 // APIError is a non-2xx answer from the server.
@@ -131,6 +137,27 @@ func IsRetryable(err error) bool {
 		return true // transport error
 	}
 	return e.Status == http.StatusRequestTimeout || e.Status == http.StatusTooManyRequests || e.Status >= 500
+}
+
+// IsNotCluster: POST /cluster was refused because this sensor's asset is not
+// a Kubernetes cluster.
+func IsNotCluster(err error) bool {
+	e, ok := asAPIError(err)
+	return ok && e.Status == http.StatusConflict && e.Code == CodeSensorNotCluster
+}
+
+// encodingRefused reports whether the answer to a gzip body says the server
+// cannot read gzip: a 415 from a core that knows encodings, or a 400 that
+// names no field and no code, which is how a core from before gzip support
+// answers a body it cannot parse as JSON. A 400 with a field is a schema
+// error on a body the server did decode, and is not retried.
+func encodingRefused(err error) bool {
+	e, ok := asAPIError(err)
+	if !ok {
+		return false
+	}
+	return e.Status == http.StatusUnsupportedMediaType ||
+		(e.Status == http.StatusBadRequest && e.Field == "" && e.Code == "")
 }
 
 // IsCollectionProfileNotFound: the profile a collection names is gone.
