@@ -113,3 +113,13 @@ func TestHostWithARefusedKeyRetriesHourly(t *testing.T) {
 		t.Fatalf("did not enroll once the key was accepted: %v (%s)", err, s.state.LastError)
 	}
 }
+
+// An error that quotes a key is redacted before it reaches status/state.json.
+func TestRecordedErrorsAreRedacted(t *testing.T) {
+	key := "epd_" + strings.Repeat("Q", 43)
+	_, s := newUnenrolledHost(t, func() (string, error) { return "", errors.New(`enrollment file: unknown field "` + key + `"`) })
+	s.Cycle(context.Background())
+	if strings.Contains(s.state.LastError, key[4:]) || !strings.Contains(s.state.LastError, "epd_[REDACTED]") {
+		t.Fatalf("last error = %q", s.state.LastError)
+	}
+}

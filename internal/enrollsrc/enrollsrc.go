@@ -33,6 +33,7 @@ import (
 	"github.com/episki/sensor/internal/config"
 	"github.com/episki/sensor/internal/creds"
 	"github.com/episki/sensor/internal/protocol"
+	"github.com/episki/sensor/internal/redact"
 )
 
 // Key is an enrollment credential and where to use it.
@@ -98,7 +99,7 @@ func (s Sources) Describe() string {
 	case errors.Is(err, ErrNone):
 		return "none"
 	case err != nil:
-		return "unusable: " + err.Error()
+		return "unusable: " + redact.String(err.Error())
 	}
 	return k.Source
 }
@@ -133,25 +134,44 @@ func (s Sources) file() (Key, bool, error) {
 		return Key{}, false, nil
 	}
 	path := filepath.Join(s.StateDir, FileName)
-	raw, err := readSecretFile(path)
+	k, err := ReadKeyFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return Key{}, false, nil
 	}
 	if err != nil {
-		return Key{}, false, fmt.Errorf("enrollment file %s: %w", path, err)
+		return Key{}, false, err
+	}
+	return k, true, nil
+}
+
+// ReadKeyFile reads a key file in the enroll.json format
+// ({"deployment_key", "server"}) from anywhere, with the enrollment file's
+// checks: refused unless an administrator (or the sensor's user) could alone
+// have written it and every directory above it, and unless no one else can
+// read it. The macOS installer uses it for the episki-sensor.json placed next
+// to the package, so a file another user planted in a shared folder is never
+// trusted.
+func ReadKeyFile(path string) (Key, error) {
+	raw, err := readSecretFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Key{}, err
+	}
+	if err != nil {
+		return Key{}, fmt.Errorf("enrollment file %s: %w", path, err)
 	}
 	var f enrollFile
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil {
-		return Key{}, false, fmt.Errorf("enrollment file %s: %w", path, err)
+		return Key{}, fmt.Errorf("enrollment file %s: %w", path, err)
 	}
-	return checked(Key{
+	k, _, err := checked(Key{
 		Token:                  strings.TrimSpace(f.DeploymentKey),
 		Server:                 strings.TrimSpace(f.Server),
 		AllowInsecureLocalhost: f.AllowInsecureLocalhost,
 		Source:                 "enrollment file " + path,
 	})
+	return k, err
 }
 
 // WriteFile saves k as the enrollment file in stateDir, protected like the

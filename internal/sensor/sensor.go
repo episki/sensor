@@ -22,6 +22,7 @@ import (
 	"github.com/episki/sensor/internal/osquery"
 	"github.com/episki/sensor/internal/posture"
 	"github.com/episki/sensor/internal/protocol"
+	"github.com/episki/sensor/internal/redact"
 	"github.com/episki/sensor/internal/sqlguard"
 	"github.com/episki/sensor/internal/version"
 )
@@ -274,7 +275,9 @@ func (s *Sensor) failure(err error) time.Duration {
 
 func (s *Sensor) recordError(err error) {
 	s.d.Log.Warn("cycle failed", "err", err, "failures", s.backoff.Failures())
-	s.state.LastError = err.Error()
+	// Status shows it and state.json keeps it: never a credential, even one
+	// quoted by an error (a malformed enrollment file, say).
+	s.state.LastError = redact.String(err.Error())
 	s.state.LastErrorAt = s.d.Now()
 }
 

@@ -63,12 +63,18 @@ The order does not matter: a sensor installed before its profile arrives
 enrolls when it does.
 
 Without an MDM profile, for a script or Munki, put an `episki-sensor.json` next
-to the pkg before installing it:
+to the pkg before installing it. The installer uses it only if root owns it,
+no one else can read it (mode `0600`), and only root can write the folder
+holding it and every folder above, so a file someone else left next to a
+package in a shared place is never trusted. MDM and Munki caches qualify; your
+Downloads folder does not. For example:
 
 ```sh
-printf '{"deployment_key": "%s"}\n' "$EPISKI_KEY" > episki-sensor.json
-sudo installer -pkg episki-sensor_<version>_darwin_universal.pkg -target /
-rm episki-sensor.json
+sudo install -d -m 0700 -o root /var/root/episki
+sudo cp episki-sensor_<version>_darwin_universal.pkg /var/root/episki/
+sudo sh -c 'umask 077; printf "{\"deployment_key\": \"%s\"}\n" "$1" > /var/root/episki/episki-sensor.json' _ "$EPISKI_KEY"
+sudo installer -pkg /var/root/episki/episki-sensor_<version>_darwin_universal.pkg -target /
+sudo rm -rf /var/root/episki
 ```
 
 or install first and then run

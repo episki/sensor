@@ -110,7 +110,7 @@ the device in one of these ways (the first one found wins):
 | Windows registry `HKLM\SOFTWARE\Policies\episki\Sensor` (Group Policy, Intune), or `HKLM\SOFTWARE\episki\Sensor`; values `DeploymentKey`, `Server` | GPO, Intune, SCCM, BigFix |
 | `echo 'epd_…' \| sudo episki-sensor set-deployment-key` (saves `<state dir>/enroll.json`, root only) | scripts, RMM tools, by hand |
 | Linux packages: `sudo EPISKI_DEPLOYMENT_KEY=epd_… apt install ./episki-sensor….deb` | Ansible, cloud-init, BigFix |
-| macOS pkg: an `episki-sensor.json` (`{"deployment_key": "epd_…"}`) next to the pkg when it is installed | scripts, Munki |
+| macOS pkg: an `episki-sensor.json` (`{"deployment_key": "epd_…"}`, root-owned, `0600`, in a root-only folder) next to the pkg when it is installed | scripts, Munki |
 
 [docs/deployment.md](docs/deployment.md) has the step-by-step for each
 management tool. The service enrolls within a minute of finding a key; a key
