@@ -67,6 +67,9 @@ set-deployment-key (for installers and scripts; needs root/Administrator):
   enrolls with it within a minute.
   --server <origin>        episki origin for this key (default: the
                            configured one, else https://app.episki.com)
+  --key <epd_...>          the key as an argument instead of stdin, for an
+                           installer's custom action (the Windows MSI) that
+                           has no stdin; prefer stdin elsewhere
   --insecure-localhost     allow http://localhost for development
   --clear                  remove the saved key instead
 
@@ -654,10 +657,11 @@ func cmdUninstall(args []string, env Env) error {
 const maxKeyInput = 4096
 
 func cmdSetDeploymentKey(args []string, env Env) error {
-	var server string
+	var server, keyArg string
 	var insecure, clear bool
 	cfg, err := loadCommon("set-deployment-key", args, env, func(fs *flag.FlagSet) {
 		fs.StringVar(&server, "server", "", "episki origin for this key")
+		fs.StringVar(&keyArg, "key", "", "the key itself, for installers that cannot use stdin")
 		fs.BoolVar(&insecure, "insecure-localhost", false, "allow http://localhost")
 		fs.BoolVar(&clear, "clear", false, "remove the saved key")
 	})
@@ -671,14 +675,17 @@ func cmdSetDeploymentKey(args []string, env Env) error {
 		fmt.Fprintln(env.Stdout, "Deployment key removed.")
 		return nil
 	}
-	b, err := io.ReadAll(io.LimitReader(env.Stdin, maxKeyInput+1))
-	if err != nil {
-		return fmt.Errorf("reading the key from stdin: %w", err)
+	key := strings.TrimSpace(keyArg)
+	if key == "" {
+		b, err := io.ReadAll(io.LimitReader(env.Stdin, maxKeyInput+1))
+		if err != nil {
+			return fmt.Errorf("reading the key from stdin: %w", err)
+		}
+		if len(b) > maxKeyInput {
+			return usagef("stdin is too large to hold a deployment key")
+		}
+		key = strings.TrimSpace(string(b))
 	}
-	if len(b) > maxKeyInput {
-		return usagef("stdin is too large to hold a deployment key")
-	}
-	key := strings.TrimSpace(string(b))
 	if key == "" {
 		return usagef("pipe the deployment key on stdin, e.g. echo \"$KEY\" | episki-sensor set-deployment-key")
 	}

@@ -12,19 +12,22 @@
     licenses\osquery\*             osquery's license texts
 
   Public properties (all optional):
-    DEPLOYMENT_KEY=epd_...  saved to HKLM\SOFTWARE\episki\Sensor\DeploymentKey,
-                            readable by SYSTEM and Administrators only; the
-                            service enrolls itself with it (docs/deployment.md).
-                            Hidden: never written to the MSI log.
-    SERVER=https://...      saved to HKLM\SOFTWARE\episki\Sensor\Server; only for
-                            an episki other than https://app.episki.com.
+    DEPLOYMENT_KEY=epd_...  saved by `episki-sensor.exe set-deployment-key`, run
+                            as SYSTEM, to %ProgramData%\episki-sensor\enroll.json
+                            (SYSTEM and Administrators only, like the
+                            credentials); the service enrolls itself with it
+                            (docs/deployment.md). Hidden: never written to the
+                            MSI log. A malformed key fails the install.
+    SERVER=https://...      saved with the key; only for an episki other than
+                            https://app.episki.com.
     NO_BROWSER=1            an interactive install never opens the browser.
     PURGE=1                 on uninstall, also delete %ProgramData%\episki-sensor
                             (credentials, state) and HKLM\SOFTWARE\episki\Sensor.
 
-  The saved key is a permanent component: an upgrade or uninstall leaves it,
-  so an upgrade pushed without DEPLOYMENT_KEY keeps the key an earlier install
-  saved, and installing again with a new key replaces it.
+  The saved key lives in the state directory, which an upgrade or uninstall
+  leaves (PURGE=1 deletes it): an upgrade, repair or reinstall pushed without
+  DEPLOYMENT_KEY keeps the key an earlier install saved, and installing again
+  with a new key replaces it.
 
   Interactive installs (full UI) ask how to connect: approve this PC in the
   browser (default), or enter a deployment key. The browser path runs
@@ -88,27 +91,21 @@
     </ComponentGroup>
 
     <!--
-      The deployment key and server, written only when given. Permanent, so an
-      upgrade or uninstall never deletes a key (PURGE=1 does). The key's DACL is
-      protected: SYSTEM and Administrators only, since it is a credential.
+      The deployment key (and server), saved only when given, by the sensor
+      itself as SYSTEM: the same protected enroll.json the other installers
+      write. The command line holds the key, so the property and the action
+      are hidden from the MSI log.
     -->
-    <ComponentGroup Id="EnrollmentSettings" Directory="INSTALLFOLDER">
-      <Component Id="RegDeploymentKey" Bitness="always64" Permanent="yes" Condition="DEPLOYMENT_KEY">
-        <RegistryKey Root="HKLM" Key="SOFTWARE\episki\Sensor" ForceCreateOnInstall="yes">
-          <PermissionEx Sddl="O:BAG:SYD:PAI(A;CI;KA;;;SY)(A;CI;KA;;;BA)" />
-          <RegistryValue Name="DeploymentKey" Type="string" Value="[DEPLOYMENT_KEY]" KeyPath="yes" />
-        </RegistryKey>
-      </Component>
-      <Component Id="RegServer" Bitness="always64" Permanent="yes" Condition="SERVER">
-        <RegistryKey Root="HKLM" Key="SOFTWARE\episki\Sensor">
-          <RegistryValue Name="Server" Type="string" Value="[SERVER]" KeyPath="yes" />
-        </RegistryKey>
-      </Component>
-    </ComponentGroup>
+    <Property Id="SaveDeploymentKey" Hidden="yes" />
+    <SetProperty Id="SaveDeploymentKey" Sequence="execute" Before="SaveDeploymentKey" Condition="DEPLOYMENT_KEY AND NOT SERVER"
+                 Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; set-deployment-key --key &quot;[DEPLOYMENT_KEY]&quot;" />
+    <SetProperty Id="SaveDeploymentKey" Action="SetSaveDeploymentKeyWithServer" Sequence="execute" Before="SaveDeploymentKey" Condition="DEPLOYMENT_KEY AND SERVER"
+                 Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; set-deployment-key --key &quot;[DEPLOYMENT_KEY]&quot; --server &quot;[SERVER]&quot;" />
+    <CustomAction Id="SaveDeploymentKey" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
 
     <Feature Id="Main" Title="episki sensor" Level="1" AllowAbsent="no">
       <ComponentGroupRef Id="SensorFiles" />
-      <ComponentGroupRef Id="EnrollmentSettings" />
     </Feature>
 
     <!--
@@ -136,6 +133,9 @@
                   Execute="deferred" Impersonate="no" Return="ignore" />
 
     <InstallExecuteSequence>
+      <!-- After the files, before the service starts, so it finds the key at once. -->
+      <Custom Action="SaveDeploymentKey" After="InstallFiles"
+              Condition='DEPLOYMENT_KEY AND NOT REMOVE~="ALL"' />
       <Custom Action="BeginApproval" After="StartServices"
               Condition='UILevel = 5 AND CONNECT_MODE = "browser" AND NOT DEPLOYMENT_KEY AND NO_BROWSER &lt;&gt; "1" AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT REMOVE' />
       <Custom Action="PurgeState" After="RemoveFiles"

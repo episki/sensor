@@ -150,24 +150,24 @@ jobs:
             if (-not (Test-Path $f)) { throw "missing $f" }
           }
           if ((Get-Service episki-sensor).Status -ne 'Running') { throw 'service not running' }
-          $reg = Get-ItemProperty 'HKLM:\SOFTWARE\episki\Sensor'
-          if ($reg.DeploymentKey -ne $key -or $reg.Server -ne 'https://episki.invalid') { throw 'registry values not written' }
-          $who = (Get-Acl 'HKLM:\SOFTWARE\episki\Sensor').Access | ForEach-Object { $_.IdentityReference.Value }
+          $enroll = Join-Path $env:ProgramData 'episki-sensor\enroll.json'
+          $saved = Get-Content $enroll -Raw | ConvertFrom-Json
+          if ($saved.deployment_key -ne $key -or $saved.server -ne 'https://episki.invalid') { throw 'enroll.json does not hold the key and server' }
+          $who = (Get-Acl $enroll).Access | ForEach-Object { $_.IdentityReference.Value }
           $others = $who | Where-Object { $_ -notmatch 'SYSTEM$|Administrators$' }
-          if ($others) { throw "the key's registry ACL grants: $($others -join ', ')" }
+          if ($others) { throw "enroll.json's ACL grants: $($others -join ', ')" }
           if (Select-String -Path $log -SimpleMatch $key -Quiet) { throw 'the deployment key is in the MSI log' }
           $status = & $exe status | Out-String
           Write-Host $status
-          if ($status -notmatch 'deployment_key:\s+registry') { throw 'status does not report the registry key' }
+          if ($status -notmatch 'deployment_key:\s+enrollment file') { throw 'status does not report the saved key' }
 
           # Uninstall keeps the key and state; PURGE=1 removes them.
           Msi @('/x', "`"$msi`"", '/qn')
           if (Get-Service episki-sensor -ErrorAction SilentlyContinue) { throw 'service left after uninstall' }
           if (Test-Path $exe) { throw 'files left after uninstall' }
-          if (-not (Test-Path 'HKLM:\SOFTWARE\episki\Sensor')) { throw 'uninstall removed the saved key' }
+          if (-not (Test-Path $enroll)) { throw 'uninstall removed the saved key' }
           Msi @('/i', "`"$msi`"", '/qn')
           Msi @('/x', "`"$msi`"", '/qn', 'PURGE=1')
-          if (Test-Path 'HKLM:\SOFTWARE\episki\Sensor') { throw 'PURGE=1 left the key' }
           if (Test-Path (Join-Path $env:ProgramData 'episki-sensor')) { throw 'PURGE=1 left the state directory' }
 
   goreleaser-check:

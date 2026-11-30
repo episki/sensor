@@ -381,3 +381,20 @@ func TestBuiltinServerAllowsOnlyALoopbackHTTPDefault(t *testing.T) {
 		t.Fatal("an explicit http server was accepted without --insecure-localhost")
 	}
 }
+
+// --key is for an installer's custom action, which has no stdin.
+func TestSetDeploymentKeyFromArgument(t *testing.T) {
+	te := newEnv(t)
+	key := "epd_" + strings.Repeat("A", 43)
+	if code := Main([]string{"set-deployment-key", "--key", key, "--server", "https://eu.example.com"}, te.Env); code != 0 {
+		t.Fatalf("set-deployment-key --key = %d: %s", code, te.err.String())
+	}
+	cfg, _ := config.Load("", te.Getenv)
+	target, err := hostEnrollment(cfg, te.Env).Resolve()
+	if err != nil || target.Token != key || target.Server != "https://eu.example.com" {
+		t.Fatalf("target=%+v err=%v", target, err)
+	}
+	if code := Main([]string{"set-deployment-key", "--key", "epd_short"}, te.Env); code != 2 {
+		t.Fatalf("malformed --key accepted (%d)", code)
+	}
+}

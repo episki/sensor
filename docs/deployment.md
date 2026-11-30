@@ -54,8 +54,8 @@ The sensor uses the first of these that is present:
 |---|---|
 | macOS managed preferences, domain `com.episki.sensor`, keys `DeploymentKey`, `Server` | a configuration profile from your MDM |
 | Windows `HKLM\SOFTWARE\Policies\episki\Sensor`, values `DeploymentKey`, `Server` (REG_SZ) | Group Policy (the ADMX template), Intune |
-| Windows `HKLM\SOFTWARE\episki\Sensor`, same values | the MSI's `DEPLOYMENT_KEY` and `SERVER` properties |
-| `<state dir>/enroll.json` (root / Administrators only) | `episki-sensor set-deployment-key`, `install.sh`, the Linux packages, the macOS pkg |
+| Windows `HKLM\SOFTWARE\episki\Sensor`, same values | a script of your own |
+| `<state dir>/enroll.json` (root / Administrators only) | the MSI's `DEPLOYMENT_KEY` and `SERVER` properties, `episki-sensor set-deployment-key`, `install.sh`, the Linux packages, the macOS pkg |
 | `EPISKI_SENSOR_ENROLL_TOKEN` | the service's environment |
 
 `Server` is needed only for an episki other than `https://app.episki.com`.
@@ -75,7 +75,7 @@ msiexec /i episki-sensor-windows-x64.msi /qn DEPLOYMENT_KEY=epd_…
 
 | Property | Meaning |
 |---|---|
-| `DEPLOYMENT_KEY` | the key; saved to `HKLM\SOFTWARE\episki\Sensor`, readable by SYSTEM and Administrators only, and never written to the MSI log |
+| `DEPLOYMENT_KEY` | the key; saved to `%ProgramData%\episki-sensor\enroll.json`, readable by SYSTEM and Administrators only, and never written to the MSI log. A malformed key fails the install. A later upgrade or repair without it keeps the saved key |
 | `SERVER` | only for an episki other than `https://app.episki.com` |
 | `NO_BROWSER=1` | an interactive install never opens the browser |
 | `PURGE=1` | on uninstall, also delete `%ProgramData%\episki-sensor` (credentials, state) and the saved key |
