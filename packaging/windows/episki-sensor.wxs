@@ -91,7 +91,7 @@
     -->
     <ComponentGroup Id="EnrollmentSettings" Directory="INSTALLFOLDER">
       <Component Id="RegDeploymentKey" Bitness="always64" Permanent="yes" Condition="DEPLOYMENT_KEY">
-        <RegistryKey Root="HKLM" Key="SOFTWARE\episki\Sensor">
+        <RegistryKey Root="HKLM" Key="SOFTWARE\episki\Sensor" ForceCreateOnInstall="yes">
           <PermissionEx Sddl="O:BAG:SYD:PAI(A;CI;KA;;;SY)(A;CI;KA;;;BA)" />
           <RegistryValue Name="DeploymentKey" Type="string" Value="[DEPLOYMENT_KEY]" KeyPath="yes" />
         </RegistryKey>
