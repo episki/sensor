@@ -13,7 +13,10 @@
 //
 // SERVER CHECKS ARE NEVER REPORTED. A check with EvaluatedBy "server" is
 // decided by core from data it already has: os_supported from end-of-life
-// tracking, and the Kubernetes checks (EAOS-326, platform "kubernetes") from
+// tracking, os_current from the latest release of the device's OS version
+// (macOS) or the latest security update for its build (Windows),
+// os_packages_current from security advisories for its packages (Linux), and
+// the Kubernetes checks (EAOS-326, platform "kubernetes") from
 // what the cluster sensor already sends on check-in and in its cluster
 // report. This package mirrors them so the list stays byte-identical, and
 // Evaluate skips them; core ignores one if a sensor ever sent it.
@@ -82,6 +85,13 @@ var Checks = []Check{
 		Darwin:  {},
 		Windows: {},
 		Linux:   {},
+	}},
+	{ID: "os_current", EvaluatedBy: "server", Platforms: map[string][]string{
+		Darwin:  {},
+		Windows: {},
+	}},
+	{ID: "os_packages_current", EvaluatedBy: "server", Platforms: map[string][]string{
+		Linux: {},
 	}},
 	{ID: "os_updates", EvaluatedBy: "sensor", Platforms: map[string][]string{
 		Darwin:  {"managed_policies", "software_update_prefs"},

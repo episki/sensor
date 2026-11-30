@@ -68,6 +68,21 @@
     }
   },
   {
+    "id": "os_current",
+    "evaluated_by": "server",
+    "platforms": {
+      "darwin": [],
+      "windows": []
+    }
+  },
+  {
+    "id": "os_packages_current",
+    "evaluated_by": "server",
+    "platforms": {
+      "linux": []
+    }
+  },
+  {
     "id": "os_updates",
     "evaluated_by": "sensor",
     "platforms": {

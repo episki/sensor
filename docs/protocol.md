@@ -427,6 +427,8 @@ mirrors it in `internal/posture` and pins it with
 | `firewall` | `alf` (global_state 1 or 2) | `windows_security_center` (`firewall` Good) | `iptables` (INPUT drops by default, or traffic reaches an unconditional DROP / REJECT before any unconditional ACCEPT, following jumps; LOG, NFLOG and conditional rules do not count; an unreadable verdict such as NFQUEUE is `error`) |
 | `local_admins` | `users` + `groups` + `user_groups` (members of admin, minus root and `_` service accounts) | same (Administrators, minus the built-in RID 500 account) | same (sudo / wheel / admin, minus root) |
 | `os_supported` | decided by the server from its end-of-life data; the sensor never reports it | | |
+| `os_current` | decided by the server: macOS against the latest release of its version, Windows (`os_build`.`os_revision`) against the latest security update for its build; the sensor never reports it | | |
+| `os_packages_current` | | | decided by the server: the packages (`source`, version, `epoch`) against security advisories (OSV) for the distribution (`os_platform`); the sensor never reports it |
 
 ### `POST /api/sensor/v1/files/prepare`, the upload, `POST /files/complete`
 
