@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg version="1.2" baseProfile="tiny-ps" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+ <title>episki</title>
+ <path d="M256 45.39 L76.751 150.695 76.751 361.305 256 466.61 435.249 361.305 435.249 150.695 Z" fill="#1c91fe" stroke="#1c91fe" stroke-width="90.78" stroke-linejoin="round"/>
+ <path d="M352.227 256 C352.227 202.855 309.145 159.773 256 159.773 202.855 159.773 159.773 202.855 159.773 256 159.773 309.145 202.855 352.227 256 352.227 309.145 352.227 352.227 309.145 352.227 256 Z" fill="#043f67" stroke="#ffffff" stroke-width="36.312" stroke-linejoin="round"/>
+</svg>

@@ -53,9 +53,17 @@
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer episki sensor is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/episki/sensor" />
+    <Property Id="ARPURLINFOABOUT" Value="https://episki.com" />
     <Property Id="ARPHELPLINK" Value="https://github.com/episki/sensor/blob/main/docs/deployment.md" />
     <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Branding (packaging/branding/render.sh draws these): the icon in
+         Add/Remove Programs, and the wizard's banner and welcome artwork in
+         place of WiX's defaults. -->
+    <Icon Id="EpiskiIcon" SourceFile="$(BrandDir)\episki.ico" />
+    <Property Id="ARPPRODUCTICON" Value="EpiskiIcon" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(BrandDir)\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(BrandDir)\dialog.bmp" />
 
     <!-- Public properties. Secure: passed from the UI to the elevated install. -->
     <Property Id="DEPLOYMENT_KEY" Secure="yes" Hidden="yes" />
@@ -233,6 +241,12 @@
                  Text="From Assets &gt; Sensors &gt; Deploy in episki (starts with epd_)." />
         <Control Id="Key" Type="Edit" X="38" Y="140" Width="312" Height="18" Property="DEPLOYMENT_KEY" Password="yes" Text="{128}"
                  DisableCondition='CONNECT_MODE &lt;&gt; "key"' EnableCondition='CONNECT_MODE = "key"' />
+
+        <!-- Every new interactive install passes this page; upgrades and
+             silent installs (/qn, /qb) show none. Hyperlink needs Windows
+             Installer 5.0 (InstallerVersion="500"). -->
+        <Control Id="Terms" Type="Hyperlink" X="20" Y="196" Width="330" Height="24"
+                 Text="By installing the episki sensor, you agree to episki's &lt;a href=&quot;https://episki.com/terms&quot;&gt;Terms of Service&lt;/a&gt; and &lt;a href=&quot;https://episki.com/privacy&quot;&gt;Privacy Policy&lt;/a&gt;." />
 
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
