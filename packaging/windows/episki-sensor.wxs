@@ -78,9 +78,12 @@
       <Component Id="Osqueryi" Bitness="always64">
         <File Id="OsqueryiExe" Source="$(OsqueryDir)\osqueryi.exe" KeyPath="yes" />
       </Component>
+      <!-- One file per component: unversioned files can't share an auto GUID. -->
       <Component Id="OsqueryLicense" Directory="OsqueryLicensesFolder" Bitness="always64">
         <File Id="OsqueryLicenseFile" Source="$(LicenseDir)\LICENSE" KeyPath="yes" />
-        <File Id="OsqueryLicenseApache" Source="$(LicenseDir)\LICENSE-Apache-2.0" />
+      </Component>
+      <Component Id="OsqueryLicenseApache" Directory="OsqueryLicensesFolder" Bitness="always64">
+        <File Id="OsqueryLicenseApacheFile" Source="$(LicenseDir)\LICENSE-Apache-2.0" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
