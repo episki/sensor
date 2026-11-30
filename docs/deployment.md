@@ -1,5 +1,11 @@
 # Deploying the sensor
 
+**One device, by its owner:** open the installer (macOS pkg) and approve the
+device in the browser window that opens afterwards; or run
+`sudo episki-sensor activate` and approve the link it prints. Nothing else is
+needed. The rest of this page is for rolling the sensor out with a management
+tool, where nobody is at the screen.
+
 The sensor needs no separate osquery install and no per-device step: every
 package bundles osquery ([packaging.md](packaging.md#bundled-osquery)), and a
 sensor without credentials enrolls itself as soon as it finds a **deployment

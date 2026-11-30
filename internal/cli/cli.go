@@ -40,6 +40,7 @@ Usage:
   episki-sensor version
   episki-sensor uninstall-credentials [--yes]
   episki-sensor set-deployment-key [--server <origin>] < key   (or --clear)
+  episki-sensor activate [--server <origin>]   (approve this device in a browser)
 
 Common flags:
   --config <path>   local config file (default: platform path; see README)
@@ -72,6 +73,19 @@ set-deployment-key (for installers and scripts; needs root/Administrator):
                            else can read it
   --insecure-localhost     allow http://localhost for development
   --clear                  remove the saved key instead
+
+activate (needs root/Administrator): connect this device by approving it in
+episki in a browser, as the person who will own it; no key needed. It prints
+a URL and a code, then waits until the device is approved.
+  --server <origin>        episki origin (default: configured, else
+                           https://app.episki.com)
+  --begin                  start, print the URL and code as JSON and exit;
+                           the running service waits for the approval
+  --if-needed              with --begin: do nothing when already enrolled or
+                           a deployment key is configured
+  --force                  even when already enrolled (replaces this sensor)
+  --open-url               (Windows installer) open the approval page that a
+                           --begin run as SYSTEM left, as the current user
 
 k8s flags (one sensor per cluster, run in-cluster; see packaging/helm):
   --server <origin>            episki origin (env EPISKI_SENSOR_SERVER)
@@ -145,6 +159,8 @@ func Main(args []string, env Env) int {
 		err = cmdUninstall(rest, env)
 	case "set-deployment-key":
 		err = cmdSetDeploymentKey(rest, env)
+	case "activate":
+		err = cmdActivate(rest, env)
 	case "help", "--help", "-h":
 		fmt.Fprint(env.Stdout, usage)
 	default:
@@ -215,7 +231,7 @@ func ParseEnroll(args []string, env Env) (*EnrollOptions, *config.Config, error)
 		o.Server = cfg.Server
 	}
 	if o.Server == "" {
-		o.Server = version.DefaultServer
+		o.Server, o.Insecure = builtinServer(o.Insecure)
 	}
 	if _, err := protocol.ValidateServer(o.Server, o.Insecure); err != nil {
 		return nil, nil, usageError{err}
@@ -339,23 +355,27 @@ func enrollSources(cfg *config.Config, env Env) enrollsrc.Sources {
 // configured one, else the built-in default.
 func hostEnrollment(cfg *config.Config, env Env) *sensor.SelfEnrollment {
 	src := enrollSources(cfg, env)
-	return &sensor.SelfEnrollment{Resolve: func() (sensor.EnrollTarget, error) {
-		k, err := src.Resolve()
-		if errors.Is(err, enrollsrc.ErrNone) {
-			return sensor.EnrollTarget{}, sensor.ErrNoEnrollmentKey
-		}
-		if err != nil {
-			return sensor.EnrollTarget{}, err
-		}
-		server := k.Server
-		if server == "" {
-			server = cfg.Server
-		}
-		if server == "" {
-			server = version.DefaultServer
-		}
-		return sensor.EnrollTarget{Server: server, AllowInsecureLocalhost: k.AllowInsecureLocalhost, Token: k.Token, Source: k.Source}, nil
-	}}
+	return &sensor.SelfEnrollment{
+		LoadPending:   func() (*enrollsrc.Pending, error) { return enrollsrc.LoadPending(cfg.StateDir) },
+		RemovePending: func(deviceCode string) error { return enrollsrc.RemovePendingIf(cfg.StateDir, deviceCode) },
+		Resolve: func() (sensor.EnrollTarget, error) {
+			k, err := src.Resolve()
+			if errors.Is(err, enrollsrc.ErrNone) {
+				return sensor.EnrollTarget{}, sensor.ErrNoEnrollmentKey
+			}
+			if err != nil {
+				return sensor.EnrollTarget{}, err
+			}
+			server, insecure := k.Server, k.AllowInsecureLocalhost
+			if server == "" {
+				server = cfg.Server
+			}
+			if server == "" {
+				server, insecure = builtinServer(insecure)
+			}
+			return sensor.EnrollTarget{Server: server, AllowInsecureLocalhost: insecure, Token: k.Token, Source: k.Source}, nil
+		},
+	}
 }
 
 // StatusOptions are the parsed status flags.
@@ -393,6 +413,11 @@ func cmdStatus(args []string, env Env) error {
 	case errors.Is(cerr, creds.ErrNotEnrolled):
 		out["enrolled"] = false
 		out["deployment_key"] = enrollSources(cfg, env).Describe()
+		if p, err := enrollsrc.LoadPending(cfg.StateDir); err != nil {
+			out["browser_approval"] = "unusable: " + err.Error()
+		} else if p != nil {
+			out["browser_approval"] = fmt.Sprintf("waiting for code %s at %s until %s", p.UserCode, p.VerificationURIComplete, p.ExpiresAt.Local().Format(time.RFC3339))
+		}
 	default:
 		out["enrolled"] = false
 		out["credentials_error"] = cerr.Error()
@@ -406,7 +431,7 @@ func cmdStatus(args []string, env Env) error {
 		return enc.Encode(out)
 	}
 	tw := tabwriter.NewWriter(env.Stdout, 0, 2, 2, ' ', 0)
-	keys := []string{"version", "enrolled", "deployment_key", "server", "sensor_id", "secret", "enrolled_at", "rotated_at", "rotation_pending_since", "credentials", "credentials_error", "osqueryi"}
+	keys := []string{"version", "enrolled", "deployment_key", "browser_approval", "server", "sensor_id", "secret", "enrolled_at", "rotated_at", "rotation_pending_since", "credentials", "credentials_error", "osqueryi"}
 	for _, k := range keys {
 		if v, ok := out[k]; ok && v != "" {
 			fmt.Fprintf(tw, "%s:\t%v\n", k, v)
@@ -610,12 +635,16 @@ func cmdUninstall(args []string, env Env) error {
 			return errors.New("aborted")
 		}
 	}
-	// The saved key goes first: with credentials gone and the key still
-	// there, a running service would enroll itself again. If it cannot be
-	// removed, the credentials stay. A key an MDM manages (a profile, Group
-	// Policy) stays too: remove it there.
+	// The saved key and any pending browser approval go first: with
+	// credentials gone and either still there, a running service would
+	// enroll itself again. If they cannot be removed, the credentials stay.
+	// A key an MDM manages (a profile, Group Policy) stays too: remove it
+	// there.
 	if err := enrollsrc.RemoveFile(cfg.StateDir); err != nil {
 		return fmt.Errorf("removing the saved deployment key (credentials left in place): %w", err)
+	}
+	if err := enrollsrc.RemovePending(cfg.StateDir); err != nil {
+		return fmt.Errorf("removing the pending browser approval (credentials left in place): %w", err)
 	}
 	if err := store.Delete(); err != nil {
 		return err
@@ -688,4 +717,20 @@ func cmdSetDeploymentKey(args []string, env Env) error {
 	fmt.Fprintf(env.Stdout, "Deployment key saved to %s. The sensor service enrolls with it within a minute; check with `episki-sensor status`.\n",
 		filepath.Join(cfg.StateDir, enrollsrc.FileName))
 	return nil
+}
+
+// builtinServer is the server a build names when nothing else does
+// (version.DefaultServer), and whether to allow plain http to it. Release
+// builds name https://app.episki.com. A development build linked with a
+// loopback http default (-X …version.DefaultServer=http://localhost:3000)
+// may use it without --insecure-localhost: whoever built the binary chose
+// it, and ValidateServer still allows http only to a loopback host.
+func builtinServer(insecure bool) (string, bool) {
+	s := version.DefaultServer
+	if _, err := protocol.ValidateServer(s, false); err != nil {
+		if _, err := protocol.ValidateServer(s, true); err == nil {
+			return s, true
+		}
+	}
+	return s, insecure
 }

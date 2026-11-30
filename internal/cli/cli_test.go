@@ -3,12 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/episki/sensor/internal/config"
 	"github.com/episki/sensor/internal/creds"
@@ -255,6 +257,132 @@ func TestSetDeploymentKeyFeedsSelfEnrollment(t *testing.T) {
 	}
 }
 
+func TestActivateBeginLeavesItToTheService(t *testing.T) {
+	core := fakecore.New(fakecore.NewToken())
+	defer core.Close()
+	te := newEnv(t)
+	if code := Main([]string{"activate", "--begin", "--if-needed", "--server", core.URL(), "--insecure-localhost"}, te.Env); code != 0 {
+		t.Fatalf("activate --begin = %d: %s", code, te.err.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(te.out.Bytes(), &out); err != nil || out["needed"] != true || out["user_code"] == "" {
+		t.Fatalf("output %q: %v", te.out.String(), err)
+	}
+	if strings.Contains(te.out.String(), "epc_") {
+		t.Fatal("the device code was printed")
+	}
+	cfg, _ := config.Load("", te.Getenv)
+	p, err := enrollsrc.LoadPending(cfg.StateDir)
+	if err != nil || p == nil || p.UserCode != out["user_code"] {
+		t.Fatalf("pending = %+v, %v", p, err)
+	}
+
+	te.out.Reset()
+	if code := Main([]string{"status"}, te.Env); code != 0 || !strings.Contains(te.out.String(), "waiting for code "+p.UserCode) {
+		t.Fatalf("status = %d: %s", code, te.out.String())
+	}
+
+	// The service's self-enrollment polls it: approve, then one cycle.
+	core.SetDevice(p.UserCode, "approved")
+	d := deps(te.Env, cfg, nil)
+	d.SelfEnroll = hostEnrollment(cfg, te.Env)
+	sensor.New(d).Cycle(context.Background())
+	if _, err := te.store.Load(); err != nil {
+		t.Fatalf("the service did not enroll from the approval: %v", err)
+	}
+	if p, _ := enrollsrc.LoadPending(cfg.StateDir); p != nil {
+		t.Fatal("the finished approval was left behind")
+	}
+
+	// Enrolled now: --if-needed does nothing.
+	te.out.Reset()
+	if code := Main([]string{"activate", "--begin", "--if-needed", "--server", core.URL(), "--insecure-localhost"}, te.Env); code != 0 || !strings.Contains(te.out.String(), `"needed": false`) {
+		t.Fatalf("enrolled: %d %s", code, te.out.String())
+	}
+	if len(core.DeviceStarts) != 1 {
+		t.Fatal("started an approval for an enrolled sensor")
+	}
+}
+
+func TestActivateIfNeededDefersToADeploymentKey(t *testing.T) {
+	te := newEnv(t)
+	te.vars[config.EnvEnrollToken] = "epd_" + strings.Repeat("K", 43)
+	if code := Main([]string{"activate", "--begin", "--if-needed"}, te.Env); code != 0 || !strings.Contains(te.out.String(), "deployment key") {
+		t.Fatalf("%d: %s %s", code, te.out.String(), te.err.String())
+	}
+}
+
+func TestActivateInteractiveWaitsForApproval(t *testing.T) {
+	core := fakecore.New(fakecore.NewToken())
+	defer core.Close()
+	core.SetDeviceInterval(1)
+	te := newEnv(t)
+	go func() {
+		for i := 0; i < 50; i++ {
+			time.Sleep(50 * time.Millisecond)
+			if codes := core.UserCodes(); len(codes) == 1 {
+				core.SetDevice(codes[0], "approved")
+				return
+			}
+		}
+	}()
+	if code := Main([]string{"activate", "--server", core.URL(), "--insecure-localhost"}, te.Env); code != 0 {
+		t.Fatalf("activate = %d: %s", code, te.err.String())
+	}
+	if !strings.Contains(te.out.String(), "/sensors/activate?code=") || !strings.Contains(te.out.String(), "Approved") {
+		t.Fatalf("output: %s", te.out.String())
+	}
+	if _, err := te.store.Load(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestActivateDenied(t *testing.T) {
+	core := fakecore.New(fakecore.NewToken())
+	defer core.Close()
+	core.SetDeviceInterval(1)
+	te := newEnv(t)
+	go func() {
+		for i := 0; i < 50; i++ {
+			time.Sleep(50 * time.Millisecond)
+			if codes := core.UserCodes(); len(codes) == 1 {
+				core.SetDevice(codes[0], "denied")
+				return
+			}
+		}
+	}()
+	if code := Main([]string{"activate", "--server", core.URL(), "--insecure-localhost"}, te.Env); code != 1 || !strings.Contains(te.err.String(), "denied") {
+		t.Fatalf("activate = %d: %s", code, te.err.String())
+	}
+}
+
+// A development build linked with a loopback http default may use it without
+// --insecure-localhost; any other http default stays refused.
+func TestBuiltinServerAllowsOnlyALoopbackHTTPDefault(t *testing.T) {
+	saved := version.DefaultServer
+	t.Cleanup(func() { version.DefaultServer = saved })
+	for server, want := range map[string]bool{
+		"https://app.episki.com":  false,
+		"http://localhost:3010":   true,
+		"http://127.0.0.1:3010":   true,
+		"http://evil.example.com": false,
+	} {
+		version.DefaultServer = server
+		if s, insecure := builtinServer(false); s != server || insecure != want {
+			t.Errorf("%s: insecure = %v, want %v", server, insecure, want)
+		}
+	}
+	version.DefaultServer = "http://localhost:3010"
+	te := newEnv(t)
+	if o, _, err := ParseEnroll([]string{"--token", goodToken}, te.Env); err != nil || o.Server != "http://localhost:3010" || !o.Insecure {
+		t.Fatalf("o=%+v err=%v", o, err)
+	}
+	// Naming an http server explicitly still needs the flag.
+	if _, _, err := ParseEnroll([]string{"--server", "http://localhost:3010", "--token", goodToken}, te.Env); err == nil {
+		t.Fatal("an explicit http server was accepted without --insecure-localhost")
+	}
+}
+
 // An enrollment file whose error quotes the key (here as an unknown field
 // name) never puts the key in status output.
 func TestStatusRedactsAnUnusableKeySource(t *testing.T) {
@@ -317,5 +445,25 @@ func TestSetDeploymentKeyFromFile(t *testing.T) {
 	}
 	if strings.Contains(te.err.String(), key[4:]) {
 		t.Fatal("an error leaked the key")
+	}
+}
+
+func TestActivateBeginRefusesForce(t *testing.T) {
+	te := newEnv(t)
+	if code := Main([]string{"activate", "--begin", "--force"}, te.Env); code != 2 || !strings.Contains(te.err.String(), "interactively") {
+		t.Fatalf("activate --begin --force = %d: %s", code, te.err.String())
+	}
+}
+
+// --open-url, run as the installing user, does not need the service's config.
+func TestActivateOpenURLWithoutReadableConfig(t *testing.T) {
+	te := newEnv(t)
+	te.vars[config.EnvConfigFile] = filepath.Join(t.TempDir(), "absent", "config.json") // unreadable for this user
+	_, cfg, err := parseActivate([]string{"--open-url"}, te.Env)
+	if err != nil || cfg.StateDir != te.vars[config.EnvStateDir] {
+		t.Fatalf("cfg=%+v err=%v", cfg, err)
+	}
+	if _, _, err := parseActivate([]string{"--begin"}, te.Env); err == nil {
+		t.Fatal("--begin ignored an unreadable config")
 	}
 }

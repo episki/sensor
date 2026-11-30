@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs as root after the payload is installed.
 #
-# Deployment key, for unattended installs (README, "Deploy"):
+# Connecting to episki (docs/deployment.md):
+# Deployment key, for unattended installs:
 #   - an MDM configuration profile (managed preferences, com.episki.sensor)
 #     is read by the sensor itself; nothing to do here;
 #   - or put episki-sensor.json next to the pkg before installing it:
@@ -24,6 +25,24 @@ if [ -n "${PACKAGE_PATH:-}" ]; then
     "$SENSOR" set-deployment-key --from-file "$KEYFILE" >/dev/null ||
       echo "episki-sensor: $KEYFILE was not used (see the error above)" >&2
   fi
+fi
+
+# Self-install (someone opened the pkg in Installer, no key anywhere): open
+# episki in that person's browser to approve this Mac; the daemon waits for
+# the approval and enrolls. Never for command-line or MDM installs
+# (COMMAND_LINE_INSTALL), nor with no one at the screen (login window, Setup
+# Assistant), nor when a key or credentials already exist (--if-needed).
+CONSOLE_USER="$(/usr/bin/stat -f %Su /dev/console 2>/dev/null || true)"
+case "$CONSOLE_USER" in root | _mbsetupuser | loginwindow) CONSOLE_USER="" ;; esac
+if [ -z "${COMMAND_LINE_INSTALL:-}" ] && [ -n "$CONSOLE_USER" ]; then
+  OUT="$("$SENSOR" activate --begin --if-needed 2>/dev/null || true)"
+  URL="$(printf '%s' "$OUT" | /usr/bin/plutil -extract verification_uri_complete raw -o - - 2>/dev/null || true)"
+  case "$URL" in
+    https://*/sensors/activate\?code=* | http://localhost:*/sensors/activate\?code=* | http://127.0.0.1:*/sensors/activate\?code=*)
+      CONSOLE_UID="$(/usr/bin/id -u "$CONSOLE_USER")"
+      /bin/launchctl asuser "$CONSOLE_UID" /usr/bin/sudo -u "$CONSOLE_USER" /usr/bin/open "$URL" || true
+      ;;
+  esac
 fi
 
 launchctl bootstrap system /Library/LaunchDaemons/com.episki.sensor.plist 2>/dev/null || \

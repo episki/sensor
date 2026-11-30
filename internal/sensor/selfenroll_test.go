@@ -100,14 +100,21 @@ func TestHostWithARefusedKeyRetriesHourly(t *testing.T) {
 	key := fakecore.NewDeploymentKey() // unknown to the server until added
 	h, s := newUnenrolledHost(t, func() (string, error) { return key, nil })
 	ctx := context.Background()
-	if wait := s.Cycle(ctx); wait < 45*time.Minute {
-		t.Fatalf("wait = %v, want ~1h after a refused key", wait)
+	// Short recheck (a browser approval may replace the key), but no request
+	// with a key for an hour: the key is valid by minute 10 and still unused.
+	if wait := s.Cycle(ctx); wait > 2*time.Minute {
+		t.Fatalf("wait = %v, want a short recheck after a refused key", wait)
 	}
 	if _, err := h.store.Load(); !errors.Is(err, creds.ErrNotEnrolled) {
 		t.Fatalf("enrolled with a refused key: %v", err)
 	}
 	h.core.AddToken(key, 1)
-	h.now = h.now.Add(61 * time.Minute)
+	h.now = h.now.Add(10 * time.Minute)
+	s.Cycle(ctx)
+	if _, err := h.store.Load(); !errors.Is(err, creds.ErrNotEnrolled) {
+		t.Fatal("asked again with the key before the hour was over")
+	}
+	h.now = h.now.Add(51 * time.Minute)
 	s.Cycle(ctx)
 	if _, err := h.store.Load(); err != nil {
 		t.Fatalf("did not enroll once the key was accepted: %v (%s)", err, s.state.LastError)
