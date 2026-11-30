@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -379,5 +380,70 @@ func TestBuiltinServerAllowsOnlyALoopbackHTTPDefault(t *testing.T) {
 	// Naming an http server explicitly still needs the flag.
 	if _, _, err := ParseEnroll([]string{"--server", "http://localhost:3010", "--token", goodToken}, te.Env); err == nil {
 		t.Fatal("an explicit http server was accepted without --insecure-localhost")
+	}
+}
+
+// An enrollment file whose error quotes the key (here as an unknown field
+// name) never puts the key in status output.
+func TestStatusRedactsAnUnusableKeySource(t *testing.T) {
+	te := newEnv(t)
+	cfg, _ := config.Load("", te.Getenv)
+	key := "epd_" + strings.Repeat("Z", 43)
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(cfg.StateDir, enrollsrc.FileName)
+	if err := os.WriteFile(p, []byte(`{"`+key+`":"x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secureTestFile(t, p)
+	te.out.Reset()
+	if code := Main([]string{"status"}, te.Env); code != 0 {
+		t.Fatalf("status = %d: %s", code, te.err.String())
+	}
+	out := te.out.String()
+	if !strings.Contains(out, "unusable") || strings.Contains(out, key[4:]) {
+		t.Fatalf("status: %s", out)
+	}
+}
+
+// --from-file (the macOS installer's episki-sensor.json) is refused unless
+// the file is private to the sensor's user.
+func TestSetDeploymentKeyFromFile(t *testing.T) {
+	te := newEnv(t)
+	key := "epd_" + strings.Repeat("F", 43)
+	dir := t.TempDir()
+	p := filepath.Join(dir, "episki-sensor.json")
+	if err := os.WriteFile(p, []byte(`{"deployment_key":"`+key+`","server":"https://eu.example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secureTestFile(t, p)
+	if code := Main([]string{"set-deployment-key", "--from-file", p}, te.Env); code != 0 {
+		t.Fatalf("--from-file = %d: %s", code, te.err.String())
+	}
+	cfg, _ := config.Load("", te.Getenv)
+	if target, err := hostEnrollment(cfg, te.Env).Resolve(); err != nil || target.Token != key || target.Server != "https://eu.example.com" {
+		t.Fatalf("target=%+v err=%v", target, err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code := Main([]string{"set-deployment-key", "--from-file", p}, te.Env); code == 0 {
+			t.Fatal("a key file others can read was accepted")
+		}
+		if err := os.Chmod(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if code := Main([]string{"set-deployment-key", "--from-file", p}, te.Env); code == 0 {
+			t.Fatal("a key file in a folder anyone can write was accepted")
+		}
+		_ = os.Chmod(dir, 0o700)
+	}
+	if strings.Contains(te.err.String(), key[4:]) {
+		t.Fatal("an error leaked the key")
 	}
 }
