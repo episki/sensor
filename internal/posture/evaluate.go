@@ -250,6 +250,10 @@ func screenLock(_ string, rows map[string][]osquery.Row) (string, string, map[st
 		user = sl[0]
 	}
 	usedManaged := false
+	// The profile's delay, when it sets a valid one, is the grace period
+	// whatever the user chose, their -1 ("never ask") included.
+	managedDelay, managedDelayOK := intValue(managed["askforpassworddelay"])
+	managedDelayOK = managedDelayOK && managedDelay >= 0
 
 	// Is a password asked for?
 	switch ask, ok := managed["askforpassword"]; {
@@ -260,14 +264,14 @@ func screenLock(_ string, rows map[string][]osquery.Row) (string, string, map[st
 		usedManaged = true
 	case user == nil:
 		return Error, "Screen-lock settings were not readable: no MDM profile sets them, and no one was logged in at the console when the sensor last read the user's settings.", nil
-	case user["enabled"] != "1" || user["grace_period"] == "-1":
+	case user["enabled"] != "1" || (user["grace_period"] == "-1" && !managedDelayOK):
 		return Fail, "The screen lock does not require a password.", map[string]any{"lock_enabled": false, "managed": false}
 	}
 
 	// How long after the lock starts is it asked for?
 	grace, graceKnown := 0, false
-	if v, ok := intValue(managed["askforpassworddelay"]); ok && v >= 0 {
-		grace, graceKnown, usedManaged = v, true, true
+	if managedDelayOK {
+		grace, graceKnown, usedManaged = managedDelay, true, true
 	} else if user != nil {
 		if v, ok := intValue(user["grace_period"]); ok && v >= 0 {
 			grace, graceKnown = v, true

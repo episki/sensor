@@ -259,6 +259,11 @@ func TestScreenLockReportsTheTimeoutOrAnError(t *testing.T) {
 		{"mdm idle time without askForPassword still applies", in([]osquery.Row{ss("idleTime", "120")}, lock("1", "0"), []osquery.Row{idle("current", "1200")}, display("30", "30")), Pass, 120},
 		{"mdm delay without askForPassword still applies", in([]osquery.Row{ss("askForPasswordDelay", "5")}, lock("1", "300"), []osquery.Row{idle("current", "60")}, nil), Pass, 65},
 		{"user's password setting off, mdm sets only idle time", in([]osquery.Row{ss("idleTime", "120")}, lock("0", "0"), nil, nil), Fail, nil},
+		// The user's -1 ("never ask") gives way to a profile's valid delay,
+		// and still fails when no profile delay overrides it.
+		{"mdm delay overrides the user's never-ask", in([]osquery.Row{ss("askForPasswordDelay", "5")}, lock("1", "-1"), []osquery.Row{idle("current", "60")}, nil), Pass, 65},
+		{"user's never-ask with an invalid mdm delay", in([]osquery.Row{ss("askForPasswordDelay", "-3")}, lock("1", "-1"), []osquery.Row{idle("current", "60")}, nil), Fail, nil},
+		{"user's never-ask with mdm setting only idle time", in([]osquery.Row{ss("idleTime", "60")}, lock("1", "-1"), nil, nil), Fail, nil},
 		// The Mac this was found on: screen saver at 5 min, display 2 min on
 		// battery / 10 on AC, 5 min grace. Worst power source: 5 + 5 min.
 		{"user: screen saver first, worst power source", in(nil, lock("1", "300"), []osquery.Row{idle("current", "300")}, display("2", "10")), Pass, 600},
