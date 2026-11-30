@@ -101,6 +101,12 @@ WANT="$(awk -v f="$ASSET" '$2 == f || $2 == "*" f { print $1; exit }' "$WORK/che
 GOT="$(sha256 "$WORK/$ASSET")"
 [ "$GOT" = "$WANT" ] || die "$ASSET: SHA-256 $GOT does not match checksums.txt ($WANT)"
 
+# The Linux packages' install hook saves EPISKI_DEPLOYMENT_KEY / EPISKI_SERVER
+# from the environment and restarts the service: hand it the resolved values
+# (--key / --server included), never stale ones from the caller's environment.
+if [ -n "$KEY" ]; then export EPISKI_DEPLOYMENT_KEY="$KEY"; else unset EPISKI_DEPLOYMENT_KEY; fi
+if [ -n "$SERVER" ]; then export EPISKI_SERVER="$SERVER"; else unset EPISKI_SERVER; fi
+
 echo "Installing ..."
 case "$ASSET" in
   *.pkg)

@@ -10,7 +10,9 @@
 #   windows-amd64   <outdir>/windows-amd64/osqueryi.exe
 #   windows-arm64   <outdir>/windows-arm64/osqueryi.exe
 #
-# A target whose output already exists for the pinned version is skipped.
+# Downloaded archives are kept in <outdir>/.cache, but every run re-checks the
+# cached archive's SHA-256 (downloading it again if it does not match) and
+# unpacks it afresh, so the output is always exactly the pinned bytes.
 # Needs curl, tar, unzip and sha256sum or shasum.
 set -eu
 
@@ -27,10 +29,15 @@ sha256() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
-# download <asset> <sha256> <dest>: fetch into a temp file and keep it only if
-# the digest matches.
-download() {
-  tmp="$2.part"
+# archive <asset> <sha256> <dest>: leave the verified archive at <dest>. A
+# cached copy is used only if its digest still matches; otherwise it is
+# downloaded into <dest>.part and kept only if the digest matches.
+archive() {
+  if [ -f "$3" ] && [ "$(sha256 "$3")" = "$2" ]; then
+    return
+  fi
+  rm -f "$3"
+  tmp="$3.part"
   curl -fsSL --retry 3 --proto '=https' --tlsv1.2 -o "$tmp" "$BASE/$1"
   got="$(sha256 "$tmp")"
   if [ "$got" != "$2" ]; then
@@ -44,11 +51,6 @@ download() {
 fetch() {
   t="$1"
   dir="$OUT/$t"
-  stamp="$dir/.version"
-  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$OSQUERY_VERSION" ]; then
-    echo "fetch-osquery: $t: $OSQUERY_VERSION already present"
-    return
-  fi
   case "$t" in
     darwin)        asset=$OSQUERY_DARWIN_ASSET;        sum=$OSQUERY_DARWIN_SHA256 ;;
     linux-amd64)   asset=$OSQUERY_LINUX_AMD64_ASSET;   sum=$OSQUERY_LINUX_AMD64_SHA256 ;;
@@ -57,10 +59,13 @@ fetch() {
     windows-arm64) asset=$OSQUERY_WINDOWS_ARM64_ASSET; sum=$OSQUERY_WINDOWS_ARM64_SHA256 ;;
     *) echo "fetch-osquery: unknown target $t" >&2; exit 2 ;;
   esac
+  mkdir -p "$OUT/.cache"
+  cached="$OUT/.cache/$asset"
+  archive "$asset" "$sum" "$cached"
   work="$(mktemp -d)"
   rm -rf "$dir"
   mkdir -p "$dir"
-  download "$asset" "$sum" "$work/$asset"
+  cp "$cached" "$work/$asset"
   case "$t" in
     darwin)
       tar -xzf "$work/$asset" -C "$work" opt/osquery/lib/osquery.app
@@ -83,7 +88,6 @@ fetch() {
       ;;
   esac
   rm -rf "$work"
-  echo "$OSQUERY_VERSION" > "$stamp"
   echo "fetch-osquery: $t: $OSQUERY_VERSION ($asset)"
 }
 

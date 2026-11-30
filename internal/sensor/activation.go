@@ -168,26 +168,31 @@ func (s *Sensor) pollPendingActivation(ctx context.Context) (wait time.Duration,
 		s.nextActivationPoll = now.Add(interval + s.activationSlowdown)
 		return interval + s.activationSlowdown, true
 	case errors.Is(err, ErrActivationDenied), errors.Is(err, ErrActivationExpired):
-		s.endActivation(e)
+		s.endActivation(e, p.DeviceCode)
 		s.recordError(fmt.Errorf("browser approval of code %s: %w; run `episki-sensor activate` to try again", p.UserCode, err))
 		return Jitter(notEnrolledWait, 0.2, s.d.Rand), true
 	case errors.Is(err, ErrCredentialsNotSaved) && c != nil:
-		s.endActivation(e)
+		s.endActivation(e, p.DeviceCode)
 		return s.runFromMemory(c, err), true
 	case err != nil:
+		// Never sooner than the interval the server asked for, whatever the
+		// backoff says.
 		s.recordError(fmt.Errorf("polling the browser approval: %w", err))
-		return s.backoff.Next(), true
+		wait := max(s.backoff.Next(), interval+s.activationSlowdown)
+		s.nextActivationPoll = now.Add(wait)
+		return wait, true
 	}
-	s.endActivation(e)
+	s.endActivation(e, p.DeviceCode)
 	s.backoff.Reset()
 	s.state.LastError = ""
 	return Jitter(5*time.Second, 0.5, s.d.Rand), true
 }
 
-// endActivation forgets a finished browser approval.
-func (s *Sensor) endActivation(e *SelfEnrollment) {
+// endActivation forgets the finished browser approval with deviceCode (and
+// leaves a newer one alone).
+func (s *Sensor) endActivation(e *SelfEnrollment, deviceCode string) {
 	if e.RemovePending != nil {
-		if err := e.RemovePending(); err != nil {
+		if err := e.RemovePending(deviceCode); err != nil {
 			s.d.Log.Warn("could not remove the finished browser approval", "err", err)
 		}
 	}

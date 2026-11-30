@@ -189,12 +189,18 @@ curl -fsSL https://github.com/episki/sensor/releases/latest/download/install.sh 
 ```
 
 or, for Munki and similar tools that install the pkg themselves, put an
-`episki-sensor.json` next to the pkg before installing it:
+`episki-sensor.json` next to the pkg before installing it. The installer uses
+it only if root owns it, no one else can read it (mode `0600`), and only root
+can write the folder holding it and every folder above, so a file someone else
+left next to a package in a shared place is never trusted. MDM and Munki
+caches qualify; your Downloads folder does not. For example:
 
 ```sh
-printf '{"deployment_key": "%s"}\n' "$EPISKI_KEY" > episki-sensor.json
-sudo installer -pkg episki-sensor-macos.pkg -target /
-rm episki-sensor.json
+sudo install -d -m 0700 -o root /var/root/episki
+sudo cp episki-sensor-macos.pkg /var/root/episki/
+sudo sh -c 'umask 077; printf "{\"deployment_key\": \"%s\"}\n" "$1" > /var/root/episki/episki-sensor.json' _ "$EPISKI_KEY"
+sudo installer -pkg /var/root/episki/episki-sensor-macos.pkg -target /
+sudo rm -rf /var/root/episki
 ```
 
 or install first and then run
