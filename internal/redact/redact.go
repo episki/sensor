@@ -1,6 +1,7 @@
 // Package redact removes episki credentials from text before it is logged or
-// printed. Sensor secrets start with "eps_" and enrollment tokens with "epe_";
-// anything that looks like either is replaced, wherever it appears.
+// printed. Sensor secrets start with "eps_", enrollment tokens with "epe_",
+// deployment keys with "epd_" and browser-approval device codes with "epc_";
+// anything that looks like one is replaced, wherever it appears.
 package redact
 
 import (
@@ -8,9 +9,9 @@ import (
 	"regexp"
 )
 
-// credentialRE matches an eps_/epe_ credential (or a fragment of one) at a
-// word boundary. Secrets are base64url, so the body is [A-Za-z0-9_-].
-var credentialRE = regexp.MustCompile(`\b(eps|epe)_[A-Za-z0-9_\-]*`)
+// credentialRE matches an eps_/epe_/epd_/epc_ credential (or a fragment of
+// one) at a word boundary. Secrets are base64url, so the body is [A-Za-z0-9_-].
+var credentialRE = regexp.MustCompile(`\b(eps|epe|epd|epc)_[A-Za-z0-9_\-]*`)
 
 // String returns s with every credential replaced by "<prefix>_[REDACTED]".
 func String(s string) string {

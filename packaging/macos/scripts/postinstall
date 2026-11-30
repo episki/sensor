@@ -1,9 +1,31 @@
 #!/bin/sh
+# Runs as root after the payload is installed.
+#
+# Deployment key, for unattended installs (README, "Deploy"):
+#   - an MDM configuration profile (managed preferences, com.episki.sensor)
+#     is read by the sensor itself; nothing to do here;
+#   - or put episki-sensor.json next to the pkg before installing it:
+#       {"deployment_key": "epd_...", "server": "https://..."}   (server optional)
+#     owned by root, mode 0600, in a folder only root can write (as MDM and
+#     Munki caches are); it is saved, readable by root only, for the sensor.
 set -e
 install -d -m 0700 -o root -g wheel "/Library/Application Support/episki-sensor"
 chown root:wheel /Library/LaunchDaemons/com.episki.sensor.plist
 chmod 0644 /Library/LaunchDaemons/com.episki.sensor.plist
 ln -sf /opt/episki-sensor/bin/episki-sensor /usr/local/bin/episki-sensor 2>/dev/null || true
+
+SENSOR=/opt/episki-sensor/bin/episki-sensor
+if [ -n "${PACKAGE_PATH:-}" ]; then
+  KEYFILE="$(dirname "$PACKAGE_PATH")/episki-sensor.json"
+  # The sensor refuses a key file another user could have written or can
+  # read (a pkg in /tmp, a shared folder), so a planted file never chooses
+  # where this Mac reports.
+  if [ -f "$KEYFILE" ]; then
+    "$SENSOR" set-deployment-key --from-file "$KEYFILE" >/dev/null ||
+      echo "episki-sensor: $KEYFILE was not used (see the error above)" >&2
+  fi
+fi
+
 launchctl bootstrap system /Library/LaunchDaemons/com.episki.sensor.plist 2>/dev/null || \
   launchctl kickstart -k system/com.episki.sensor
 exit 0

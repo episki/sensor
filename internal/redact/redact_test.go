@@ -15,6 +15,8 @@ func TestString(t *testing.T) {
 		"Bearer " + secret:            "Bearer eps_[REDACTED]",
 		"token=" + token + "&x=1":     "token=epe_[REDACTED]&x=1",
 		`{"secret":"` + secret + `"}`: `{"secret":"eps_[REDACTED]"}`,
+		"key " + "epd_" + token[4:]:   "key epd_[REDACTED]",
+		"code=" + "epc_" + token[4:]:  "code=epc_[REDACTED]",
 		"nothing here":                "nothing here",
 		"keeps_eps_ inside words":     "keeps_eps_ inside words",
 	}

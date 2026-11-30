@@ -31,7 +31,7 @@ import (
 
 var (
 	secretRE = regexp.MustCompile(`^eps_[A-Za-z0-9_-]{43}$`)
-	tokenRE  = regexp.MustCompile(`^epe_[A-Za-z0-9_-]{43}$`)
+	tokenRE  = regexp.MustCompile(`^ep[ed]_[A-Za-z0-9_-]{43}$`)
 )
 
 // Grace mirrors SENSOR_SECRET_GRACE_MS.
@@ -147,6 +147,20 @@ type pendingUpload struct {
 
 // NewToken returns a well-formed enrollment token.
 func NewToken() string { return "epe_" + randBody() }
+
+// NewDeploymentKey returns a well-formed deployment key.
+func NewDeploymentKey() string { return "epd_" + randBody() }
+
+// Unlimited is the use count of a deployment key with no cap.
+const Unlimited = -1
+
+// AddToken registers an enrollment token or deployment key with uses
+// remaining (Unlimited: no cap).
+func (c *Core) AddToken(token string, uses int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Tokens[token] = uses
+}
 
 func randBody() string {
 	b := make([]byte, 32)
@@ -283,7 +297,7 @@ func (c *Core) enroll(w http.ResponseWriter, r *http.Request) {
 	token, _ := body["token"].(string)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !tokenRE.MatchString(token) || c.Tokens[token] <= 0 {
+	if uses, known := c.Tokens[token]; !tokenRE.MatchString(token) || !known || (uses <= 0 && uses != Unlimited) {
 		fail(w, 401, "Unauthorized", nil)
 		return
 	}
@@ -291,7 +305,9 @@ func (c *Core) enroll(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Not Found", nil)
 		return
 	}
-	c.Tokens[token]--
+	if c.Tokens[token] != Unlimited {
+		c.Tokens[token]--
+	}
 	c.seq++
 	id := "00000000-0000-4000-8000-" + leftPad(strconv.Itoa(c.seq), 12)
 	secret := "eps_" + randBody()
@@ -1062,4 +1078,12 @@ func (c *Core) collections(w http.ResponseWriter, r *http.Request) {
 	c.CollectionReports = append(c.CollectionReports, body)
 	c.seq++
 	ok(w, map[string]any{"ok": true, "run_id": "cccccccc-0000-4000-8000-" + leftPad(strconv.Itoa(c.seq), 12)})
+}
+
+// Uses returns a token's remaining uses and whether the server knows it.
+func (c *Core) Uses(token string) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n, ok := c.Tokens[token]
+	return n, ok
 }

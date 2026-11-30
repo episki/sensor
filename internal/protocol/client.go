@@ -29,13 +29,17 @@ const maxResponseBytes = 4 * 1024 * 1024
 
 var (
 	secretRE = regexp.MustCompile(`^eps_[A-Za-z0-9_-]{43}$`)
-	tokenRE  = regexp.MustCompile(`^epe_[A-Za-z0-9_-]{43}$`)
+	// An enrollment credential: an enrollment token (epe_, short-lived) or a
+	// deployment key (epd_, long-lived, what MDM and installers carry). Both
+	// go to /enroll the same way.
+	tokenRE = regexp.MustCompile(`^ep[ed]_[A-Za-z0-9_-]{43}$`)
 )
 
 // IsSensorSecret reports whether s has the shape of a sensor secret.
 func IsSensorSecret(s string) bool { return secretRE.MatchString(s) }
 
-// IsEnrollmentToken reports whether s has the shape of an enrollment token.
+// IsEnrollmentToken reports whether s has the shape of an enrollment token or
+// a deployment key.
 func IsEnrollmentToken(s string) bool { return tokenRE.MatchString(s) }
 
 // ValidateServer checks that server is an origin the sensor may talk to:
@@ -114,7 +118,7 @@ func (c *Client) Origin() string { return c.base }
 // Enroll trades an enrollment token and host facts for a sensor identity.
 func (c *Client) Enroll(ctx context.Context, req EnrollRequest) (*EnrollResponse, error) {
 	if !IsEnrollmentToken(req.Token) {
-		return nil, errors.New("enrollment token has the wrong shape (expected epe_ followed by 43 characters)")
+		return nil, errors.New("enrollment token has the wrong shape (expected epe_ or epd_ followed by 43 characters)")
 	}
 	var out EnrollResponse
 	if err := c.do(ctx, http.MethodPost, "/enroll", "", req, &out); err != nil {

@@ -3,8 +3,11 @@
 # holding episki-sensor.exe (and, optionally, a pinned osqueryi.exe).
 #
 #   .\install-service.ps1
-#   & "$env:ProgramFiles\episki-sensor\episki-sensor.exe" enroll --server https://<origin> --token-file token.txt
+#   'epd_...' | & "$env:ProgramFiles\episki-sensor\episki-sensor.exe" set-deployment-key
 #   Start-Service episki-sensor
+#
+# With a deployment key saved (or set by Group Policy under
+# HKLM\SOFTWARE\Policies\episki\Sensor) the service enrolls itself.
 $ErrorActionPreference = 'Stop'
 
 $dest = Join-Path $env:ProgramFiles 'episki-sensor'
@@ -19,4 +22,5 @@ if (-not (Get-Service episki-sensor -ErrorAction SilentlyContinue)) {
   # Restart after 30s on failure, forever; reset the failure count daily.
   sc.exe failure episki-sensor reset= 86400 actions= restart/30000/restart/30000/restart/30000 | Out-Null
 }
-Write-Host "Installed. Enroll, then: Start-Service episki-sensor"
+Start-Service episki-sensor
+Write-Host "Installed and started. It enrolls itself once it has a deployment key (docs/deployment.md)."

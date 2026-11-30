@@ -47,7 +47,7 @@ func Enroll(ctx context.Context, o EnrollOptions, d Deps) (*creds.Credentials, e
 		return nil, err
 	}
 	if !protocol.IsEnrollmentToken(o.Token) {
-		return nil, errors.New("enrollment token has the wrong shape (expected epe_ followed by 43 characters)")
+		return nil, errors.New("enrollment token has the wrong shape (expected epe_ or epd_ followed by 43 characters)")
 	}
 	if existing, err := d.Store.Load(); err == nil && existing != nil && !o.Force {
 		return nil, ErrAlreadyEnrolled

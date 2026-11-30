@@ -182,3 +182,31 @@ func TestReadFileRefusesSwappedDirectory(t *testing.T) {
 		t.Fatalf("read through a swapped-in symlink: %q", b)
 	}
 }
+
+// A deployment key can sit outside the state directory: in the managed
+// preferences an MDM profile writes, or in the key file left next to the
+// macOS installer. Neither is ever collected, under any spelling or alias,
+// even with no protected roots at all.
+func TestProtectedNamesAreNeverCollected(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "Library", "Managed Preferences", "com.episki.sensor.plist"), "<plist>epd_x</plist>\n")
+	write(t, filepath.Join(root, "Library", "Managed Preferences", "jdoe", "com.episki.sensor.plist"), "<plist>epd_x</plist>\n")
+	write(t, filepath.Join(root, "Library", "Managed Preferences", "com.apple.screensaver.plist"), "<plist/>\n")
+	write(t, filepath.Join(root, "Users", "Shared", "Installers", "Episki-Sensor.JSON"), `{"deployment_key":"epd_x"}`)
+	if err := os.Symlink(filepath.Join(root, "Library", "Managed Preferences", "com.episki.sensor.plist"), filepath.Join(root, "Library", "alias.plist")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	fsys := NewOSFS(root)
+	plan := PlanRun(fsys, MacOS, Patterns{Allow: []string{"/Library/**", "/Users/**"}}, nil, DefaultLimits, NewProtected(fsys, MacOS))
+	if got, want := plan.Collected(), []string{"/Library/Managed Preferences/com.apple.screensaver.plist"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("collected %q, want %q", got, want)
+	}
+	if len(plan.Skipped) != 4 {
+		t.Fatalf("skipped %+v", plan.Skipped)
+	}
+	for _, s := range plan.Skipped {
+		if s.Reason != ReasonHardDeny || s.Detail != ProtectedDetail {
+			t.Errorf("%s: %s %s", s.Path, s.Reason, s.Detail)
+		}
+	}
+}

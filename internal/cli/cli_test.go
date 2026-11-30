@@ -3,14 +3,19 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/episki/sensor/internal/config"
 	"github.com/episki/sensor/internal/creds"
+	"github.com/episki/sensor/internal/enrollsrc"
 	"github.com/episki/sensor/internal/fakecore"
+	"github.com/episki/sensor/internal/sensor"
+	"github.com/episki/sensor/internal/version"
 )
 
 type testEnv struct {
@@ -35,11 +40,12 @@ func newEnv(t *testing.T) *testEnv {
 		config.EnvOsqueryi:   filepath.Join(dir, "no-osqueryi"),
 	}
 	te.Env = Env{
-		Stdout:   te.out,
-		Stderr:   te.err,
-		Getenv:   func(k string) string { return te.vars[k] },
-		NewStore: func(string) creds.Store { return te.store },
-		Stdin:    strings.NewReader(""),
+		Stdout:       te.out,
+		Stderr:       te.err,
+		Getenv:       func(k string) string { return te.vars[k] },
+		NewStore:     func(string) creds.Store { return te.store },
+		Stdin:        strings.NewReader(""),
+		ManagedPrefs: "-",
 	}
 	return te
 }
@@ -70,8 +76,13 @@ func TestParseEnroll(t *testing.T) {
 		t.Fatalf("token file: %v", err)
 	}
 
+	// No server anywhere: the built-in default. A deployment key works too.
+	key := "epd_" + strings.Repeat("B", 43)
+	if o, _, err = ParseEnroll([]string{"--token", key}, te.Env); err != nil || o.Server != version.DefaultServer || o.Token != key {
+		t.Fatalf("default server / deployment key: o=%+v err=%v", o, err)
+	}
+
 	bad := [][]string{
-		{"--token", goodToken},                                     // no server
 		{"--server", "https://a.example.com"},                      // no token
 		{"--server", "http://a.example.com", "--token", goodToken}, // http
 		{"--server", "http://a.example.com", "--token", goodToken, "--insecure-localhost"},
@@ -170,5 +181,141 @@ func TestRunUsesServiceRunner(t *testing.T) {
 	}
 	if code := Main([]string{"run"}, te.Env); code != 0 || !called {
 		t.Fatalf("run = %d called=%v: %s", code, called, te.err.String())
+	}
+}
+
+// set-deployment-key saves a key the service's self-enrollment then uses,
+// status reports where it came from (never the key), and --clear and
+// uninstall-credentials remove it.
+func TestSetDeploymentKeyFeedsSelfEnrollment(t *testing.T) {
+	te := newEnv(t)
+	key := "epd_" + strings.Repeat("K", 43)
+	cfg, err := config.Load("", te.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := hostEnrollment(cfg, te.Env).Resolve
+	if _, err := resolve(); !errors.Is(err, sensor.ErrNoEnrollmentKey) {
+		t.Fatalf("no key: %v", err)
+	}
+
+	te.Stdin = strings.NewReader(key + "\n")
+	if code := Main([]string{"set-deployment-key"}, te.Env); code != 0 {
+		t.Fatalf("set-deployment-key = %d: %s", code, te.err.String())
+	}
+	target, err := resolve()
+	if err != nil || target.Token != key || target.Server != version.DefaultServer {
+		t.Fatalf("target=%+v err=%v", target, err)
+	}
+
+	te.vars[config.EnvServer] = "https://configured.example.com"
+	cfg, _ = config.Load("", te.Getenv)
+	if target, _ := hostEnrollment(cfg, te.Env).Resolve(); target.Server != "https://configured.example.com" {
+		t.Fatalf("configured server not used: %+v", target)
+	}
+	te.Stdin = strings.NewReader(key)
+	if code := Main([]string{"set-deployment-key", "--server", "https://eu.example.com"}, te.Env); code != 0 {
+		t.Fatalf("with --server = %d: %s", code, te.err.String())
+	}
+	if target, _ := hostEnrollment(cfg, te.Env).Resolve(); target.Server != "https://eu.example.com" {
+		t.Fatalf("the key's own server should win: %+v", target)
+	}
+
+	te.out.Reset()
+	if code := Main([]string{"status"}, te.Env); code != 0 {
+		t.Fatalf("status = %d", code)
+	}
+	if out := te.out.String(); !strings.Contains(out, "enroll.json") || strings.Contains(out, key) {
+		t.Fatalf("status: %s", out)
+	}
+
+	for _, bad := range []string{"", "epd_short", "eps_" + strings.Repeat("A", 43)} {
+		te.Stdin = strings.NewReader(bad)
+		if code := Main([]string{"set-deployment-key"}, te.Env); code != 2 {
+			t.Errorf("key %q accepted (%d)", bad, code)
+		}
+	}
+	if strings.Contains(te.err.String(), key) {
+		t.Fatal("an error leaked the key")
+	}
+
+	if code := Main([]string{"set-deployment-key", "--clear"}, te.Env); code != 0 {
+		t.Fatalf("--clear = %d", code)
+	}
+	if _, err := resolve(); !errors.Is(err, sensor.ErrNoEnrollmentKey) {
+		t.Fatalf("after --clear: %v", err)
+	}
+	te.Stdin = strings.NewReader(key)
+	Main([]string{"set-deployment-key"}, te.Env)
+	if code := Main([]string{"uninstall-credentials", "--yes"}, te.Env); code != 0 {
+		t.Fatalf("uninstall = %d: %s", code, te.err.String())
+	}
+	if _, err := resolve(); !errors.Is(err, sensor.ErrNoEnrollmentKey) {
+		t.Fatal("uninstall-credentials left the key, so the service would re-enroll")
+	}
+}
+
+// An enrollment file whose error quotes the key (here as an unknown field
+// name) never puts the key in status output.
+func TestStatusRedactsAnUnusableKeySource(t *testing.T) {
+	te := newEnv(t)
+	cfg, _ := config.Load("", te.Getenv)
+	key := "epd_" + strings.Repeat("Z", 43)
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(cfg.StateDir, enrollsrc.FileName)
+	if err := os.WriteFile(p, []byte(`{"`+key+`":"x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secureTestFile(t, p)
+	te.out.Reset()
+	if code := Main([]string{"status"}, te.Env); code != 0 {
+		t.Fatalf("status = %d: %s", code, te.err.String())
+	}
+	out := te.out.String()
+	if !strings.Contains(out, "unusable") || strings.Contains(out, key[4:]) {
+		t.Fatalf("status: %s", out)
+	}
+}
+
+// --from-file (the macOS installer's episki-sensor.json) is refused unless
+// the file is private to the sensor's user.
+func TestSetDeploymentKeyFromFile(t *testing.T) {
+	te := newEnv(t)
+	key := "epd_" + strings.Repeat("F", 43)
+	dir := t.TempDir()
+	p := filepath.Join(dir, "episki-sensor.json")
+	if err := os.WriteFile(p, []byte(`{"deployment_key":"`+key+`","server":"https://eu.example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secureTestFile(t, p)
+	if code := Main([]string{"set-deployment-key", "--from-file", p}, te.Env); code != 0 {
+		t.Fatalf("--from-file = %d: %s", code, te.err.String())
+	}
+	cfg, _ := config.Load("", te.Getenv)
+	if target, err := hostEnrollment(cfg, te.Env).Resolve(); err != nil || target.Token != key || target.Server != "https://eu.example.com" {
+		t.Fatalf("target=%+v err=%v", target, err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code := Main([]string{"set-deployment-key", "--from-file", p}, te.Env); code == 0 {
+			t.Fatal("a key file others can read was accepted")
+		}
+		if err := os.Chmod(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if code := Main([]string{"set-deployment-key", "--from-file", p}, te.Env); code == 0 {
+			t.Fatal("a key file in a folder anyone can write was accepted")
+		}
+		_ = os.Chmod(dir, 0o700)
+	}
+	if strings.Contains(te.err.String(), key[4:]) {
+		t.Fatal("an error leaked the key")
 	}
 }
