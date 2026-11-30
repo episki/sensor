@@ -160,7 +160,7 @@ func (s *Sensor) runDueCollections(ctx context.Context) {
 		if !cs.LastRunAt.IsZero() && now.Sub(cs.LastRunAt) < interval && !now.Before(cs.LastRunAt) {
 			continue
 		}
-		if started && budget.Err() != nil {
+		if started && budgetUsed(budget) {
 			continue // still due; it runs next cycle
 		}
 		started = true
@@ -289,12 +289,25 @@ func (s *Sensor) runProfile(ctx, budget context.Context, p protocol.CollectionPr
 	return false
 }
 
+// budgetUsed reports whether the collection budget is spent: its context is
+// done, or its deadline has passed and the timer that cancels it has not
+// fired yet. Err() alone lags the deadline by the timer's resolution (up to
+// ~15 ms on Windows), and in that window a file was attempted and failed with
+// "context deadline exceeded" instead of being skipped as budget used.
+func budgetUsed(budget context.Context) bool {
+	if budget.Err() != nil {
+		return true
+	}
+	dl, ok := budget.Deadline()
+	return ok && !time.Now().Before(dl)
+}
+
 // stopDetail says why a run stops before its next file ("" to go on).
 func stopDetail(ctx, budget context.Context, outage int) string {
 	switch {
 	case ctx.Err() != nil:
 		return detailStopped
-	case budget.Err() != nil:
+	case budgetUsed(budget):
 		return detailBudgetUsed
 	case outage >= maxUploadOutage:
 		return detailUploadsFailing
