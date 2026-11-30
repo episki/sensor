@@ -26,12 +26,36 @@ const activationURLSDDL = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)"
 // writeActivationURL leaves the approval URL where the installing user can
 // read it. The state directory denies Users listing, but Windows lets anyone
 // open a file by its full path (bypass traverse checking), which is all
-// --open-url does.
+// --open-url does. It writes and secures a fresh file, then renames it over
+// the old name, so whatever was at that name (a link, say) is replaced, never
+// followed.
 func writeActivationURL(path, u string) error {
-	if err := os.WriteFile(path, []byte(u+"\n"), 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), ".activation-url-*.tmp")
+	if err != nil {
 		return err
 	}
-	return winacl.SetAdminOwned(path, activationURLSDDL)
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.WriteString(u + "\n"); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := winacl.SetAdminOwned(tmp, activationURLSDDL); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 // openActivationURL opens, in the user's default browser, the approval page

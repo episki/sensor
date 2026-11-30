@@ -46,10 +46,26 @@ func parseActivate(args []string, env Env) (*ActivateOptions, *config.Config, er
 	if o.IfNeeded && !o.Begin {
 		return nil, nil, usagef("--if-needed goes with --begin")
 	}
+	if o.Begin && o.Force {
+		// The service polls a pending approval only while it has no
+		// credentials, so it would keep its current identity and never use
+		// this one.
+		return nil, nil, usagef("--begin cannot replace an enrolled sensor; run `episki-sensor activate --force` interactively instead")
+	}
 	if o.OpenURL && (o.Begin || o.Force || o.Server != "") {
 		return nil, nil, usagef("--open-url takes no other flags")
 	}
 	cfg, err := config.Load(o.ConfigPath, env.Getenv)
+	if err != nil && o.OpenURL {
+		// --open-url runs as the installing user, who may not be allowed to
+		// read the service's config. It needs only the state directory: the
+		// environment's, else the platform default.
+		cfg = &config.Config{StateDir: env.Getenv(config.EnvStateDir)}
+		if cfg.StateDir == "" {
+			cfg.StateDir = config.DefaultStateDir()
+		}
+		return o, cfg, nil
+	}
 	if err != nil {
 		return nil, nil, err
 	}

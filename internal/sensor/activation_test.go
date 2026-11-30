@@ -26,8 +26,13 @@ func newPendingHost(t *testing.T) (*harness, *Sensor, **enrollsrc.Pending, *stri
 			}
 			return EnrollTarget{Server: h.core.URL(), AllowInsecureLocalhost: true, Token: key, Source: "test"}, nil
 		},
-		LoadPending:   func() (*enrollsrc.Pending, error) { return pending, nil },
-		RemovePending: func() error { pending = nil; return nil },
+		LoadPending: func() (*enrollsrc.Pending, error) { return pending, nil },
+		RemovePending: func(code string) error {
+			if pending != nil && pending.DeviceCode == code {
+				pending = nil
+			}
+			return nil
+		},
 	}
 	return h, New(h.deps), &pending, &key
 }
@@ -155,5 +160,62 @@ func TestADeploymentKeyWinsOverAPendingApproval(t *testing.T) {
 	}
 	if h.core.DevicePolls != 0 {
 		t.Fatal("polled the approval although a key was configured")
+	}
+}
+
+// A refused key's hour does not hold up a browser approval started after it.
+func TestARefusedKeyDoesNotDelayABrowserApproval(t *testing.T) {
+	h, s, pending, key := newPendingHost(t)
+	*key = fakecore.NewDeploymentKey() // unknown: refused
+	ctx := context.Background()
+	s.Cycle(ctx)
+	*key = "" // the administrator removes it and runs activate --begin
+	*pending = start(t, h)
+	h.core.SetDevice((*pending).UserCode, "approved")
+	h.now = h.now.Add(2 * time.Minute)
+	s.Cycle(ctx)
+	if _, err := h.store.Load(); err != nil {
+		t.Fatalf("the approval waited behind the refused key: %v (%s)", err, s.state.LastError)
+	}
+}
+
+// Finishing an old approval leaves a newer --begin's pending file alone.
+func TestFinishingAnOldApprovalKeepsANewerOne(t *testing.T) {
+	h, s, pending, _ := newPendingHost(t)
+	old := start(t, h)
+	*pending = old
+	h.core.SetDevice(old.UserCode, "denied")
+	newer := start(t, h)
+	// The service loaded the old one; a new --begin replaces it before cleanup.
+	s.d.SelfEnroll.LoadPending = func() (*enrollsrc.Pending, error) { p := old; *pending = newer; return p, nil }
+	s.Cycle(context.Background())
+	if *pending != newer {
+		t.Fatal("cleanup of the denied approval deleted the newer one")
+	}
+}
+
+// After a transport error the next poll still waits at least the interval.
+func TestAPollErrorStillWaitsTheInterval(t *testing.T) {
+	h, s, pending, _ := newPendingHost(t)
+	p := start(t, h)
+	p.Interval = 60
+	*pending = p
+	h.core.Close() // the server goes away
+	if wait := s.Cycle(context.Background()); wait < 60*time.Second {
+		t.Fatalf("wait = %v, want at least the 60 s interval", wait)
+	}
+}
+
+// The server's interval is honoured as given, and refused only when it leaves
+// no time to poll before the code expires.
+func TestTheServersIntervalIsHonoured(t *testing.T) {
+	h, _, _, _ := newPendingHost(t)
+	h.core.SetDeviceInterval(120)
+	if p := start(t, h); p.Interval != 120 {
+		t.Fatalf("interval = %d, want 120", p.Interval)
+	}
+	h.core.SetDeviceInterval(900)
+	if _, err := StartActivation(context.Background(), ActivateOptions{Server: h.core.URL(), AllowInsecureLocalhost: true}, h.deps); err == nil {
+		t.Fatal("an interval as long as the code's lifetime was accepted")
 	}
 }

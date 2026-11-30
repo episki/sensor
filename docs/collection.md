@@ -27,8 +27,11 @@ allow** (when the host has one), and matches **no deny in any layer**.
    [internal/collect/spec.go](../internal/collect/spec.go). The sensor's own
    files are hard-denied too, wherever they are configured: its state
    directory (credentials, their rotation temp files, state, cached server
-   config, logs) and its config file, as configured and with symlinks
-   resolved.
+   config, logs, a saved deployment key) and its config file, as configured
+   and with symlinks resolved; and, anywhere, any file named
+   `com.episki.sensor.plist` (the managed preferences an MDM profile writes,
+   which can hold a deployment key) or `episki-sensor.json` (the key file
+   placed next to the macOS installer).
 2. **Host policy** (optional) — a file the host's owner pins locally. It can
    only **narrow**: its `allow` intersects the profile's, its `deny` is added.
 3. **Profile** — the admin's allow and deny patterns.

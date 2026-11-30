@@ -150,8 +150,10 @@ func TestClusterSensorWithARefusedTokenWaits(t *testing.T) {
 	unknown := fakecore.NewToken() // unknown to the server
 	h.deps.SelfEnroll = tokenEnrollment(h.core.URL(), func() string { return unknown })
 	s := New(h.deps)
-	if wait := s.Cycle(context.Background()); wait < 45*time.Minute {
-		t.Fatalf("wait = %v, want ~1h after a refused token", wait)
+	// The sources are re-read every minute, but no request goes out with a
+	// key for an hour after a refusal.
+	if wait := s.Cycle(context.Background()); wait > 2*time.Minute {
+		t.Fatalf("wait = %v, want a short recheck after a refused token", wait)
 	}
 	if len(h.core.Enrolled()) != 0 || s.state.LastError == "" {
 		t.Fatalf("enrollments=%d err=%q", len(h.core.Enrolled()), s.state.LastError)

@@ -155,11 +155,13 @@ func (c *Client) DeviceStart(ctx context.Context, req DeviceStartRequest) (*Devi
 	if out.ExpiresIn <= 0 || out.ExpiresIn > 3600 {
 		return nil, fmt.Errorf("server returned a browser approval lifetime of %d s", out.ExpiresIn)
 	}
+	// The interval is honoured as given (polling sooner earns slow_down); one
+	// that leaves no time to poll before the code expires is refused.
 	if out.Interval < 1 {
 		out.Interval = 5
 	}
-	if out.Interval > 60 {
-		out.Interval = 60
+	if out.Interval >= out.ExpiresIn {
+		return nil, fmt.Errorf("server returned a poll interval of %d s for a code that expires in %d s", out.Interval, out.ExpiresIn)
 	}
 	return &out, nil
 }

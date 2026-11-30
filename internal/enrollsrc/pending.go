@@ -58,6 +58,20 @@ func LoadPending(stateDir string) (*Pending, error) {
 	return &p, nil
 }
 
+// RemovePendingIf deletes the pending approval and its URL file only while
+// the pending approval is still the one with deviceCode: a newer
+// `activate --begin` that replaced it in the meantime is left alone.
+func RemovePendingIf(stateDir, deviceCode string) error {
+	p, err := LoadPending(stateDir)
+	if err != nil {
+		return err
+	}
+	if p == nil || p.DeviceCode != deviceCode {
+		return nil
+	}
+	return RemovePending(stateDir)
+}
+
 // RemovePending deletes the pending approval and the URL file beside it.
 func RemovePending(stateDir string) error {
 	var errs []error

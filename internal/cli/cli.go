@@ -70,6 +70,10 @@ set-deployment-key (for installers and scripts; needs root/Administrator):
   --key <epd_...>          the key as an argument instead of stdin, for an
                            installer's custom action (the Windows MSI) that
                            has no stdin; prefer stdin elsewhere
+  --from-file <path>       read {"deployment_key", "server"} from a key file
+                           instead; refused unless only an administrator can
+                           write it (and every folder above it) and no one
+                           else can read it
   --insecure-localhost     allow http://localhost for development
   --clear                  remove the saved key instead
 
@@ -356,7 +360,7 @@ func hostEnrollment(cfg *config.Config, env Env) *sensor.SelfEnrollment {
 	src := enrollSources(cfg, env)
 	return &sensor.SelfEnrollment{
 		LoadPending:   func() (*enrollsrc.Pending, error) { return enrollsrc.LoadPending(cfg.StateDir) },
-		RemovePending: func() error { return enrollsrc.RemovePending(cfg.StateDir) },
+		RemovePending: func(deviceCode string) error { return enrollsrc.RemovePendingIf(cfg.StateDir, deviceCode) },
 		Resolve: func() (sensor.EnrollTarget, error) {
 			k, err := src.Resolve()
 			if errors.Is(err, enrollsrc.ErrNone) {
@@ -634,16 +638,18 @@ func cmdUninstall(args []string, env Env) error {
 			return errors.New("aborted")
 		}
 	}
-	if err := store.Delete(); err != nil {
-		return err
-	}
-	// Without this the service would enroll itself again with the saved key
-	// (or a pending browser approval). A key an MDM manages (a profile,
-	// Group Policy) stays: remove it there.
+	// The saved key and any pending browser approval go first: with
+	// credentials gone and either still there, a running service would
+	// enroll itself again. If they cannot be removed, the credentials stay.
+	// A key an MDM manages (a profile, Group Policy) stays too: remove it
+	// there.
 	if err := enrollsrc.RemoveFile(cfg.StateDir); err != nil {
-		return err
+		return fmt.Errorf("removing the saved deployment key (credentials left in place): %w", err)
 	}
 	if err := enrollsrc.RemovePending(cfg.StateDir); err != nil {
+		return fmt.Errorf("removing the pending browser approval (credentials left in place): %w", err)
+	}
+	if err := store.Delete(); err != nil {
 		return err
 	}
 	for _, f := range []string{"state.json", "server-config.json"} {
@@ -657,11 +663,12 @@ func cmdUninstall(args []string, env Env) error {
 const maxKeyInput = 4096
 
 func cmdSetDeploymentKey(args []string, env Env) error {
-	var server, keyArg string
+	var server, keyArg, fromFile string
 	var insecure, clear bool
 	cfg, err := loadCommon("set-deployment-key", args, env, func(fs *flag.FlagSet) {
 		fs.StringVar(&server, "server", "", "episki origin for this key")
 		fs.StringVar(&keyArg, "key", "", "the key itself, for installers that cannot use stdin")
+		fs.StringVar(&fromFile, "from-file", "", "read the key (and server) from a trusted key file")
 		fs.BoolVar(&insecure, "insecure-localhost", false, "allow http://localhost")
 		fs.BoolVar(&clear, "clear", false, "remove the saved key")
 	})
@@ -673,6 +680,20 @@ func cmdSetDeploymentKey(args []string, env Env) error {
 			return err
 		}
 		fmt.Fprintln(env.Stdout, "Deployment key removed.")
+		return nil
+	}
+	if fromFile != "" {
+		if server != "" || insecure || keyArg != "" {
+			return usagef("--from-file takes the key and server from the file")
+		}
+		k, err := enrollsrc.ReadKeyFile(fromFile)
+		if err != nil {
+			return err
+		}
+		if err := enrollsrc.WriteFile(cfg.StateDir, k); err != nil {
+			return err
+		}
+		fmt.Fprintf(env.Stdout, "Deployment key from %s saved to %s.\n", fromFile, filepath.Join(cfg.StateDir, enrollsrc.FileName))
 		return nil
 	}
 	key := strings.TrimSpace(keyArg)
