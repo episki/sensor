@@ -61,6 +61,9 @@ func evaluateOne(c Check, platform string, in Inputs, now time.Time) Result {
 	rows := map[string][]osquery.Row{}
 	for _, n := range names {
 		q, ok := in[n]
+		if optionalInputs[c.ID][n] && (!ok || q.Err != "" || !q.Ran) {
+			continue // the evaluator reads it as unknown
+		}
 		switch {
 		case !ok:
 			return errorResult(r, fmt.Sprintf("The %s query is not in this sensor's schedule.", n))
@@ -83,6 +86,15 @@ func evaluateOne(c Check, platform string, in Inputs, now time.Time) Result {
 	}
 	r.Status, r.Details, r.Observed = eval(platform, rows)
 	return r
+}
+
+// optionalInputs are queries a check reads when they ran, and otherwise
+// treats as unknown instead of failing the whole check. Only for inputs its
+// evaluator can do without: a core whose pack predates them (screen_lock's
+// two lock triggers came after its MDM path) must still let an MDM profile
+// decide, and one trigger failing still leaves the other to bound the lock.
+var optionalInputs = map[string]map[string]bool{
+	"screen_lock": {"screensaver_idle": true, "display_sleep": true},
 }
 
 func errorResult(r Result, details string) Result {
@@ -225,39 +237,56 @@ func isStackedDevice(dev string) bool {
 
 // The screen locks when the screen saver starts or the display sleeps,
 // whichever comes first, plus the grace period before a password is asked
-// for. An MDM profile's values win over the user's; without one, screenlock
-// and screensaver_idle are the logged-in user's (run_as console_user) and
-// display_sleep is system-wide.
+// for. Each of those three facts, and whether a password is asked at all,
+// is the MDM profile's when it sets it and the logged-in user's otherwise
+// (screenlock and screensaver_idle run as the console user; display_sleep is
+// system-wide). A fact neither source has is unknown, never assumed: an
+// assumed zero grace period would understate the timeout and pass a device
+// the workspace's limit should fail.
 func screenLock(_ string, rows map[string][]osquery.Row) (string, string, map[string]any) {
 	managed := managedValues(rows["managed_policies"], "com.apple.screensaver")
-	idle := screenSaverIdle(rows["screensaver_idle"])
-	display := displaySleep(rows["display_sleep"])
-	if ask, ok := managed["askforpassword"]; ok {
+	var user osquery.Row
+	if sl := rows["screenlock"]; len(sl) > 0 {
+		user = sl[0]
+	}
+	usedManaged := false
+	// The profile's delay, when it sets a valid one, is the grace period
+	// whatever the user chose, their -1 ("never ask") included.
+	managedDelay, managedDelayOK := intValue(managed["askforpassworddelay"])
+	managedDelayOK = managedDelayOK && managedDelay >= 0
+
+	// Is a password asked for?
+	switch ask, ok := managed["askforpassword"]; {
+	case ok:
 		if !truthy(ask) {
 			return Fail, "The screen saver does not ask for a password (MDM profile).", map[string]any{"lock_enabled": false, "managed": true}
 		}
-		delay, delayOK := intValue(managed["askforpassworddelay"])
-		if !delayOK || delay < 0 {
-			delay = 0
-		}
-		if v, ok := intValue(managed["idletime"]); ok && v >= 0 {
-			idle = lockTrigger{seconds: v, known: true}
-		}
-		return lockTimeout(delay, idle, display, true)
-	}
-	sl := rows["screenlock"]
-	if len(sl) == 0 {
+		usedManaged = true
+	case user == nil:
 		return Error, "Screen-lock settings were not readable: no MDM profile sets them, and no one was logged in at the console when the sensor last read the user's settings.", nil
-	}
-	row := sl[0]
-	if row["enabled"] != "1" || row["grace_period"] == "-1" {
+	case user["enabled"] != "1" || (user["grace_period"] == "-1" && !managedDelayOK):
 		return Fail, "The screen lock does not require a password.", map[string]any{"lock_enabled": false, "managed": false}
 	}
-	grace, ok := intValue(row["grace_period"])
-	if !ok || grace < 0 {
-		return Error, "The screen lock requires a password, but its grace period is not readable.", nil
+
+	// How long after the lock starts is it asked for?
+	grace, graceKnown := 0, false
+	if managedDelayOK {
+		grace, graceKnown, usedManaged = managedDelay, true, true
+	} else if user != nil {
+		if v, ok := intValue(user["grace_period"]); ok && v >= 0 {
+			grace, graceKnown = v, true
+		}
 	}
-	return lockTimeout(grace, idle, display, false)
+	if !graceKnown {
+		return Error, "The screen asks for a password, but how long after the screen locks is not known: no MDM profile sets the delay, and the logged-in user's grace period was not readable.", nil
+	}
+
+	// When does the lock start?
+	idle := screenSaverIdle(rows["screensaver_idle"])
+	if v, ok := intValue(managed["idletime"]); ok && v >= 0 {
+		idle, usedManaged = lockTrigger{seconds: v, known: true}, true
+	}
+	return lockTimeout(grace, idle, displaySleep(rows["display_sleep"]), usedManaged)
 }
 
 // lockTrigger is one way the screen lock starts: seconds idle, 0 for never.
@@ -315,7 +344,7 @@ func displaySleep(rows []osquery.Row) lockTrigger {
 func lockTimeout(delay int, idle, display lockTrigger, managed bool) (string, string, map[string]any) {
 	source := ""
 	if managed {
-		source = " (MDM profile)"
+		source = " (the MDM profile's settings where it sets them)"
 	}
 	observed := map[string]any{"lock_enabled": true, "managed": managed, "grace_period_seconds": delay}
 	var parts []string

@@ -389,3 +389,26 @@ func TestCollectionScheduleIsPerIdentity(t *testing.T) {
 		t.Fatalf("its own state file did not seed the schedule: %d reports", len(reports))
 	}
 }
+
+// lateTimer is a context whose deadline has passed but whose cancelling timer
+// has not fired yet, as on Windows for up to a timer tick.
+type lateTimer struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c lateTimer) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func TestBudgetUsedOnceTheDeadlinePasses(t *testing.T) {
+	late := lateTimer{Context: context.Background(), deadline: time.Now().Add(-time.Millisecond)}
+	if late.Err() != nil || !budgetUsed(late) {
+		t.Fatal("a passed deadline is a used budget before the timer fires")
+	}
+	if stopDetail(context.Background(), late, 0) != detailBudgetUsed {
+		t.Fatal("the next file must be skipped as budget used, not attempted")
+	}
+	ahead := lateTimer{Context: context.Background(), deadline: time.Now().Add(time.Hour)}
+	if budgetUsed(ahead) || budgetUsed(context.Background()) {
+		t.Fatal("a budget with time left, or none, is not used")
+	}
+}
