@@ -5,8 +5,12 @@
 #   packaging/windows/build-msi.sh <version> <x64|arm64> <episki-sensor.exe> <osqueryi.exe> <out.msi>
 #
 # <version> is the release version; an MSI ProductVersion is numeric only, so
-# a prerelease suffix (1.2.3-rc.1) is dropped (1.2.3). Installs the WiX dotnet
-# tool and extensions at the versions below when they are missing.
+# a prerelease suffix (1.2.3-rc.1) is dropped (1.2.3). Release candidates and
+# the final release therefore share a ProductVersion, and each replaces the
+# other: episki-sensor.wxs's MajorUpgrade allows same-version upgrades (WiX's
+# default installs them side by side, as two products sharing files and a
+# service). Installs the WiX dotnet tool and extensions at the versions below
+# when they are missing.
 set -euo pipefail
 
 WIX_VERSION=6.0.2

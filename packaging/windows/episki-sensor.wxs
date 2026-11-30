@@ -41,7 +41,16 @@
            UpgradeCode="7E3F0B57-5C4B-4C8E-9C61-2D2C8A6B5E14" Scope="perMachine"
            InstallerVersion="500" Compressed="yes">
     <SummaryInformation Description="episki sensor: read-only device inventory for episki" Manufacturer="episki" />
-    <MajorUpgrade DowngradeErrorMessage="A newer episki sensor is already installed." />
+    <!--
+      AllowSameVersionUpgrades: build-msi.sh drops a prerelease suffix, so
+      1.2.3-rc.1, 1.2.3-rc.2 and 1.2.3 all build as ProductVersion 1.2.3. With
+      WiX's default each would install as a separate product sharing these
+      files and the service; allowing same-version upgrades makes each replace
+      the one installed. Within one x.y.z the last installed wins (installing
+      an rc over its final release replaces it, with the same files layout);
+      an older x.y.z is still refused below.
+    -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer episki sensor is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/episki/sensor" />
@@ -116,7 +125,10 @@
       install: the device can still be connected with a key later.
     -->
     <SetProperty Id="BeginApproval" Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; activate --begin"
-                 Before="BeginApproval" Sequence="execute" />
+                 Before="BeginApproval" Sequence="execute" Condition="NOT SERVER" />
+    <!-- With SERVER, approve against that deployment, not the configured or built-in one. -->
+    <SetProperty Id="BeginApproval" Action="SetBeginApprovalWithServer" Before="BeginApproval" Sequence="execute" Condition="SERVER"
+                 Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; activate --begin --server &quot;[SERVER]&quot;" />
     <CustomAction Id="BeginApproval" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
 

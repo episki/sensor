@@ -146,8 +146,15 @@ func (s *Sensor) pollPendingActivation(ctx context.Context) (wait time.Duration,
 		return Jitter(notEnrolledWait, 0.2, s.d.Rand), true
 	}
 	if p == nil {
-		s.activationHost = nil
+		s.resetActivation("")
 		return 0, false
+	}
+	if p.DeviceCode != s.activationCode {
+		// A new approval (`activate --begin` replaced the old one): none of
+		// the old one's deadline, slow-down or host facts carry over, or a
+		// short-lived code could expire waiting out its predecessor's
+		// interval.
+		s.resetActivation(p.DeviceCode)
 	}
 	now := s.d.Now()
 	if now.Before(s.nextActivationPoll) {
@@ -196,6 +203,13 @@ func (s *Sensor) endActivation(e *SelfEnrollment, deviceCode string) {
 			s.d.Log.Warn("could not remove the finished browser approval", "err", err)
 		}
 	}
+	s.resetActivation("")
+}
+
+// resetActivation clears the per-approval polling state and binds it to
+// deviceCode ("" for none).
+func (s *Sensor) resetActivation(deviceCode string) {
+	s.activationCode = deviceCode
 	s.activationHost, s.activationOsquery = nil, nil
 	s.nextActivationPoll, s.activationSlowdown = time.Time{}, 0
 }
