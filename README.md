@@ -57,25 +57,38 @@ on the host. Which checks run on which OS, and exactly what each reads, is in
 
 ## Install
 
-Download a release from [Releases](https://github.com/episki/sensor/releases)
-and verify it against `checksums.txt`.
+Every package includes osquery; there is nothing else to install. Download
+from [Releases](https://github.com/episki/sensor/releases) (the latest
+release's files are always at
+`https://github.com/episki/sensor/releases/latest/download/<name>`) and verify
+against `checksums.txt`. To push the sensor to many devices with Intune, SCCM,
+BigFix, Group Policy, Jamf or another MDM, see
+[docs/deployment.md](docs/deployment.md).
 
-**Linux** (deb/rpm, systemd):
+**Windows:** run `episki-sensor-windows-x64.msi` (or `-arm64.msi`). It installs
+`episki-sensor.exe` and the bundled `osqueryi.exe` under
+`%ProgramFiles%\episki-sensor` and the `episki-sensor` service. Unattended:
+`msiexec /i episki-sensor-windows-x64.msi /qn DEPLOYMENT_KEY=epd_…`.
+
+**macOS:** open `episki-sensor-macos.pkg`. It installs
+`/opt/episki-sensor/bin/episki-sensor`, osquery's own signed `osquery.app`
+under `/opt/episki-sensor/lib/`, and a launchd daemon (`com.episki.sensor`).
+`episki-sensor-macos-uninstall.pkg` removes it.
+
+**macOS or Linux, one line:**
 
 ```sh
-sudo apt install ./episki-sensor_<version>_linux_amd64.deb   # or: sudo dnf install ./episki-sensor-<version>.x86_64.rpm
+curl -fsSL https://github.com/episki/sensor/releases/latest/download/install.sh | sudo EPISKI_DEPLOYMENT_KEY=epd_… sh
 ```
 
-osquery is included: the package installs its own pinned copy at
+**Linux** (deb/rpm, systemd), by hand:
+
+```sh
+sudo apt install ./episki-sensor-linux-amd64.deb   # or: sudo dnf install ./episki-sensor-linux-amd64.rpm
+```
+
+The package installs its own pinned osquery at
 `/opt/episki-sensor/lib/osqueryd` (see [docs/packaging.md](docs/packaging.md#bundled-osquery)).
-
-**macOS:** open `episki-sensor_<version>_darwin_universal.pkg`. It installs
-`/opt/episki-sensor/bin/episki-sensor`, osquery's own signed
-`osquery.app` under `/opt/episki-sensor/lib/`, and a launchd daemon
-(`com.episki.sensor`).
-
-**Windows:** unzip, then from an elevated PowerShell in that folder run
-`windows\install-service.ps1` (an MSI is planned).
 
 **Docker:** `ghcr.io/episki/sensor:<version>` (distroless, non-root). Run as
 `run` it reports the container's own facts; for a host's inventory install the
@@ -149,13 +162,15 @@ episki-sensor version
 sudo episki-sensor uninstall-credentials   # deletes this sensor's secret and saved deployment key
 ```
 
-A key delivered by MDM or Group Policy is not the device's to delete: remove
-the profile or policy too, or the sensor enrolls itself again.
-
 then remove the package (Linux: `apt purge episki-sensor` / `dnf remove
-episki-sensor`; macOS: `sudo sh macos/uninstall.sh` from the release archive;
-Windows: `windows\uninstall-service.ps1`) and revoke the sensor in episki
-under **Assets > Sensors**.
+episki-sensor`; macOS: install `episki-sensor-macos-uninstall.pkg`, or `sudo sh
+macos/uninstall.sh` from the release archive; Windows: uninstall "episki sensor"
+from Settings, or `msiexec /x episki-sensor-windows-x64.msi /qn PURGE=1`, where
+`PURGE=1` also deletes the credentials and saved key) and revoke the sensor in
+episki under **Assets > Sensors**.
+
+A key delivered by MDM or Group Policy is not the device's to delete: remove
+the profile or policy too, or the sensor enrolls itself again if reinstalled.
 
 ## Configuration
 

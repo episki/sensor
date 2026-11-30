@@ -67,6 +67,9 @@ set-deployment-key (for installers and scripts; needs root/Administrator):
   enrolls with it within a minute.
   --server <origin>        episki origin for this key (default: the
                            configured one, else https://app.episki.com)
+  --key <epd_...>          the key as an argument instead of stdin, for an
+                           installer's custom action (the Windows MSI) that
+                           has no stdin; prefer stdin elsewhere
   --from-file <path>       read {"deployment_key", "server"} from a key file
                            instead; refused unless only an administrator can
                            write it (and every folder above it) and no one
@@ -660,10 +663,11 @@ func cmdUninstall(args []string, env Env) error {
 const maxKeyInput = 4096
 
 func cmdSetDeploymentKey(args []string, env Env) error {
-	var server, fromFile string
+	var server, keyArg, fromFile string
 	var insecure, clear bool
 	cfg, err := loadCommon("set-deployment-key", args, env, func(fs *flag.FlagSet) {
 		fs.StringVar(&server, "server", "", "episki origin for this key")
+		fs.StringVar(&keyArg, "key", "", "the key itself, for installers that cannot use stdin")
 		fs.StringVar(&fromFile, "from-file", "", "read the key (and server) from a trusted key file")
 		fs.BoolVar(&insecure, "insecure-localhost", false, "allow http://localhost")
 		fs.BoolVar(&clear, "clear", false, "remove the saved key")
@@ -679,8 +683,8 @@ func cmdSetDeploymentKey(args []string, env Env) error {
 		return nil
 	}
 	if fromFile != "" {
-		if server != "" || insecure {
-			return usagef("--from-file takes the server from the file")
+		if server != "" || insecure || keyArg != "" {
+			return usagef("--from-file takes the key and server from the file")
 		}
 		k, err := enrollsrc.ReadKeyFile(fromFile)
 		if err != nil {
@@ -692,14 +696,17 @@ func cmdSetDeploymentKey(args []string, env Env) error {
 		fmt.Fprintf(env.Stdout, "Deployment key from %s saved to %s.\n", fromFile, filepath.Join(cfg.StateDir, enrollsrc.FileName))
 		return nil
 	}
-	b, err := io.ReadAll(io.LimitReader(env.Stdin, maxKeyInput+1))
-	if err != nil {
-		return fmt.Errorf("reading the key from stdin: %w", err)
+	key := strings.TrimSpace(keyArg)
+	if key == "" {
+		b, err := io.ReadAll(io.LimitReader(env.Stdin, maxKeyInput+1))
+		if err != nil {
+			return fmt.Errorf("reading the key from stdin: %w", err)
+		}
+		if len(b) > maxKeyInput {
+			return usagef("stdin is too large to hold a deployment key")
+		}
+		key = strings.TrimSpace(string(b))
 	}
-	if len(b) > maxKeyInput {
-		return usagef("stdin is too large to hold a deployment key")
-	}
-	key := strings.TrimSpace(string(b))
 	if key == "" {
 		return usagef("pipe the deployment key on stdin, e.g. echo \"$KEY\" | episki-sensor set-deployment-key")
 	}

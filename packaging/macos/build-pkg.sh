@@ -3,6 +3,12 @@
 #
 #   packaging/macos/build-pkg.sh <version> <path/to/universal/episki-sensor> <out.pkg>
 #
+# The result is a distribution ("product") package, the form every MDM takes
+# (Intune, Jamf, Kandji / Iru, InstallEnterpriseApplication): one hidden
+# component, no customization, installs on the startup disk only, Intel and
+# Apple silicon, macOS 12 or later. packaging/macos/build-uninstall-pkg.sh
+# builds the matching payload-free uninstaller.
+#
 # Installs:
 #   /opt/episki-sensor/bin/episki-sensor
 #   /opt/episki-sensor/lib/osquery.app        (osquery's own signed bundle, pinned)
@@ -16,7 +22,7 @@
 # build/osquery/darwin/osquery.app).
 #
 # Signing: when APPLE_INSTALLER_IDENTITY is set (a "Developer ID Installer"
-# identity in the keychain), the package is signed with productsign.
+# identity in the keychain), the product is signed with productsign.
 # Notarization is a separate step in release.yml, gated on its own secrets.
 set -eu
 
@@ -65,7 +71,7 @@ while /usr/libexec/PlistBuddy -c "Print :$i" "$COMPONENTS" >/dev/null 2>&1; do
   i=$((i + 1))
 done
 
-UNSIGNED="$WORK/unsigned.pkg"
+mkdir -p "$WORK/components"
 pkgbuild \
   --root "$ROOT" \
   --component-plist "$COMPONENTS" \
@@ -73,7 +79,39 @@ pkgbuild \
   --identifier com.episki.sensor \
   --version "$VERSION" \
   --install-location / \
-  "$UNSIGNED"
+  "$WORK/components/episki-sensor-component.pkg"
+
+# Version strings go into XML attributes; refuse anything that would need
+# escaping rather than escape it.
+case "$VERSION" in *[!A-Za-z0-9.+_-]*) echo "build-pkg: unexpected version '$VERSION'" >&2; exit 2 ;; esac
+cat > "$WORK/distribution.xml" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>episki sensor</title>
+  <organization>com.episki</organization>
+  <options customize="never" require-scripts="true" rootVolumeOnly="true" hostArchitectures="x86_64,arm64"/>
+  <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
+  <volume-check>
+    <allowed-os-versions>
+      <os-version min="12.0"/>
+    </allowed-os-versions>
+  </volume-check>
+  <product id="com.episki.sensor" version="$VERSION"/>
+  <choices-outline>
+    <line choice="default">
+      <line choice="com.episki.sensor"/>
+    </line>
+  </choices-outline>
+  <choice id="default"/>
+  <choice id="com.episki.sensor" visible="false">
+    <pkg-ref id="com.episki.sensor"/>
+  </choice>
+  <pkg-ref id="com.episki.sensor" version="$VERSION" onConclusion="none">episki-sensor-component.pkg</pkg-ref>
+</installer-gui-script>
+XML
+
+UNSIGNED="$WORK/unsigned.pkg"
+productbuild --distribution "$WORK/distribution.xml" --package-path "$WORK/components" "$UNSIGNED"
 
 if [ -n "${APPLE_INSTALLER_IDENTITY:-}" ]; then
   productsign --sign "$APPLE_INSTALLER_IDENTITY" "$UNSIGNED" "$OUT"
