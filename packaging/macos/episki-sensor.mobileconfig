@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Configuration profile template that gives the episki sensor its deployment
+  key. Replace REPLACE_WITH_DEPLOYMENT_KEY (and, only for an episki other than
+  https://app.episki.com, uncomment Server), give both PayloadUUIDs fresh
+  values (uuidgen), and upload it to your MDM as a custom profile, scoped to
+  the devices that get the sensor. episki's Assets > Sensors > Deploy can
+  download one already filled in.
+
+  The sensor reads /Library/Managed Preferences/com.episki.sensor.plist,
+  which macOS writes from this profile. See docs/deployment.md.
+-->
+<plist version="1.0">
+<dict>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+  <key>PayloadIdentifier</key>
+  <string>com.episki.sensor.profile</string>
+  <key>PayloadUUID</key>
+  <string>8E3B6D52-0F44-4D6B-9C7E-5A1F2B3C4D01</string>
+  <key>PayloadDisplayName</key>
+  <string>episki sensor</string>
+  <key>PayloadDescription</key>
+  <string>Connects the episki sensor on this Mac to your episki workspace.</string>
+  <key>PayloadOrganization</key>
+  <string>episki</string>
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key>
+      <string>com.episki.sensor</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadIdentifier</key>
+      <string>com.episki.sensor.profile.settings</string>
+      <key>PayloadUUID</key>
+      <string>8E3B6D52-0F44-4D6B-9C7E-5A1F2B3C4D02</string>
+      <key>PayloadDisplayName</key>
+      <string>episki sensor settings</string>
+      <key>DeploymentKey</key>
+      <string>REPLACE_WITH_DEPLOYMENT_KEY</string>
+      <!--
+      <key>Server</key>
+      <string>https://your-episki.example.com</string>
+      -->
+    </dict>
+  </array>
+</dict>
+</plist>

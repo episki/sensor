@@ -155,6 +155,18 @@ func (s *FileStore) Delete() error {
 	return nil
 }
 
+// WriteSecretFile writes another secret the sensor keeps beside its
+// credentials (the enrollment file) with the same protection: the state
+// directory made safe or refused, and the file written atomically, readable by
+// its owner only (Unix 0600; on Windows Administrators-owned with a DACL for
+// SYSTEM and Administrators).
+func WriteSecretFile(dir, name string, data []byte) error {
+	if err := secureDir(dir); err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(dir, name), data)
+}
+
 // writeAtomic writes data to path via a 0600 temp file in the same directory.
 func writeAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)

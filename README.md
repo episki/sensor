@@ -98,16 +98,35 @@ helm install episki-sensor ./packaging/helm/episki-sensor -n episki \
 
 ## Enroll
 
-In episki, open **Assets > Sensors**, create an enrollment token, then on the
-device:
+A sensor with no credentials **enrolls itself** as soon as it finds a
+deployment key, so a package pushed with a key needs no further step. In
+episki, open **Assets > Sensors > Deploy** and create a **deployment key**
+(`epd_…`: long-lived, revocable, for any number of devices). Then give it to
+the device in one of these ways (the first one found wins):
+
+| How | Typical use |
+|---|---|
+| macOS configuration profile: preference domain `com.episki.sensor`, keys `DeploymentKey` (and `Server` if not `https://app.episki.com`) | Jamf, Kandji, Intune, Mosyle, any MDM |
+| Windows registry `HKLM\SOFTWARE\Policies\episki\Sensor` (Group Policy, Intune), or `HKLM\SOFTWARE\episki\Sensor`; values `DeploymentKey`, `Server` | GPO, Intune, SCCM, BigFix |
+| `echo 'epd_…' \| sudo episki-sensor set-deployment-key` (saves `<state dir>/enroll.json`, root only) | scripts, RMM tools, by hand |
+| Linux packages: `sudo EPISKI_DEPLOYMENT_KEY=epd_… apt install ./episki-sensor….deb` | Ansible, cloud-init, BigFix |
+| macOS pkg: an `episki-sensor.json` (`{"deployment_key": "epd_…"}`) next to the pkg when it is installed | scripts, Munki |
+
+[docs/deployment.md](docs/deployment.md) has the step-by-step for each
+management tool. The service enrolls within a minute of finding a key; a key
+episki refuses (revoked, expired) is retried hourly, and a replaced key is
+picked up on the next try. Installers default to `https://app.episki.com`.
+
+To enroll by hand instead, with a deployment key or a one-off enrollment
+token (`epe_…`):
 
 ```sh
-echo 'epe_…' > /tmp/token && chmod 600 /tmp/token
-sudo episki-sensor enroll --server https://<your episki origin> --token-file /tmp/token
-rm /tmp/token
+echo 'epd_…' > /tmp/key && chmod 600 /tmp/key
+sudo episki-sensor enroll --token-file /tmp/key     # --server https://… for another episki
+rm /tmp/key
 ```
 
-(`--token epe_…` also works, but command lines are visible to other users.
+(`--token epd_…` also works, but command lines are visible to other users.
 `EPISKI_SENSOR_ENROLL_TOKEN` is the third option.) The service picks the
 credentials up within a minute.
 
@@ -120,8 +139,11 @@ episki-sensor version
 ## Uninstall
 
 ```sh
-sudo episki-sensor uninstall-credentials   # deletes this sensor's secret
+sudo episki-sensor uninstall-credentials   # deletes this sensor's secret and saved deployment key
 ```
+
+A key delivered by MDM or Group Policy is not the device's to delete: remove
+the profile or policy too, or the sensor enrolls itself again.
 
 then remove the package (Linux: `apt purge episki-sensor` / `dnf remove
 episki-sensor`; macOS: `sudo sh macos/uninstall.sh` from the release archive;
@@ -181,7 +203,18 @@ local config can add queries or relax the guard.
   on Windows. macOS Keychain was considered: a launchd daemon has no login
   keychain, and the System keychain needs cgo or shelling out to
   `/usr/bin/security`, both of which v1 avoids.
-- Logs never contain secrets or tokens (`eps_…` / `epe_…` are redacted).
+- Logs never contain secrets, tokens or keys (`eps_…`, `epe_…`, `epd_…`
+  and `epc_…` are redacted).
+- A deployment key can only enroll a device into its workspace; it reads
+  nothing. Delivered by MDM or Group Policy it is readable by local users of
+  the device (macOS makes managed preferences world-readable, and the
+  Policies registry key is readable by Users), so a local user could enroll
+  another device, or re-enroll this one under its hardware UUID, which
+  replaces the sensor on that asset. That is the same trust episki places in
+  any enrollment token, for longer: rotate a key by creating a new one,
+  pushing it, then revoking the old one, and watch its use count and the
+  devices it enrolled under **Assets > Sensors**. Keys saved with
+  `set-deployment-key` or by the installers are readable by root only.
 - Offline or failing, the sensor backs off with jitter and keeps running; it
   never crash-loops.
 

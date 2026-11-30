@@ -1,9 +1,34 @@
 #!/bin/sh
+# Runs as root after the payload is installed.
+#
+# Deployment key, for unattended installs (README, "Deploy"):
+#   - an MDM configuration profile (managed preferences, com.episki.sensor)
+#     is read by the sensor itself; nothing to do here;
+#   - or put episki-sensor.json next to the pkg before installing it:
+#       {"deployment_key": "epd_...", "server": "https://..."}   (server optional)
+#     and it is saved, readable by root only, for the sensor to enroll with.
 set -e
 install -d -m 0700 -o root -g wheel "/Library/Application Support/episki-sensor"
 chown root:wheel /Library/LaunchDaemons/com.episki.sensor.plist
 chmod 0644 /Library/LaunchDaemons/com.episki.sensor.plist
 ln -sf /opt/episki-sensor/bin/episki-sensor /usr/local/bin/episki-sensor 2>/dev/null || true
+
+SENSOR=/opt/episki-sensor/bin/episki-sensor
+if [ -n "${PACKAGE_PATH:-}" ]; then
+  KEYFILE="$(dirname "$PACKAGE_PATH")/episki-sensor.json"
+  if [ -f "$KEYFILE" ]; then
+    KEY="$(/usr/bin/plutil -extract deployment_key raw -o - "$KEYFILE" 2>/dev/null || true)"
+    SERVER="$(/usr/bin/plutil -extract server raw -o - "$KEYFILE" 2>/dev/null || true)"
+    if [ -n "$KEY" ]; then
+      if [ -n "$SERVER" ]; then
+        printf '%s\n' "$KEY" | "$SENSOR" set-deployment-key --server "$SERVER" >/dev/null || echo "episki-sensor: $KEYFILE: the deployment key was not accepted" >&2
+      else
+        printf '%s\n' "$KEY" | "$SENSOR" set-deployment-key >/dev/null || echo "episki-sensor: $KEYFILE: the deployment key was not accepted" >&2
+      fi
+    fi
+  fi
+fi
+
 launchctl bootstrap system /Library/LaunchDaemons/com.episki.sensor.plist 2>/dev/null || \
   launchctl kickstart -k system/com.episki.sensor
 exit 0

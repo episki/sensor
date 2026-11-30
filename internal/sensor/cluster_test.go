@@ -35,16 +35,13 @@ func newClusterHarness(t *testing.T) *clusterHarness {
 	t.Cleanup(h.core.Close)
 	t.Cleanup(h.api.Close)
 	h.deps = Deps{
-		Store:    h.store,
-		Config:   &config.Config{RotateIntervalHours: 24 * 7, QueryTimeoutSeconds: 5},
-		StateDir: t.TempDir(),
-		Now:      func() time.Time { return h.now },
-		Rand:     func() float64 { return 0 },
-		Cluster:  &k8s.Collector{API: h.api.Client(), ClusterName: "prod", CloudResourceID: "arn:aws:eks:us-east-1:123456789012:cluster/prod"},
-		ClusterEnroll: &ClusterEnrollment{
-			Server: h.core.URL(), AllowInsecureLocalhost: true,
-			Token: func() (string, error) { return h.token, nil },
-		},
+		Store:      h.store,
+		Config:     &config.Config{RotateIntervalHours: 24 * 7, QueryTimeoutSeconds: 5},
+		StateDir:   t.TempDir(),
+		Now:        func() time.Time { return h.now },
+		Rand:       func() float64 { return 0 },
+		Cluster:    &k8s.Collector{API: h.api.Client(), ClusterName: "prod", CloudResourceID: "arn:aws:eks:us-east-1:123456789012:cluster/prod"},
+		SelfEnroll: tokenEnrollment(h.core.URL(), func() string { return h.token }),
 	}
 	return h
 }
@@ -150,7 +147,8 @@ func TestClusterSensorDoesNotReenrollWhenRevoked(t *testing.T) {
 
 func TestClusterSensorWithARefusedTokenWaits(t *testing.T) {
 	h := newClusterHarness(t)
-	h.deps.ClusterEnroll.Token = func() (string, error) { return fakecore.NewToken(), nil } // unknown to the server
+	unknown := fakecore.NewToken() // unknown to the server
+	h.deps.SelfEnroll = tokenEnrollment(h.core.URL(), func() string { return unknown })
 	s := New(h.deps)
 	if wait := s.Cycle(context.Background()); wait < 45*time.Minute {
 		t.Fatalf("wait = %v, want ~1h after a refused token", wait)
@@ -159,8 +157,7 @@ func TestClusterSensorWithARefusedTokenWaits(t *testing.T) {
 		t.Fatalf("enrollments=%d err=%q", len(h.core.Enrolled()), s.state.LastError)
 	}
 	// A replaced token is used once the wait is over.
-	h.deps.ClusterEnroll.Token = func() (string, error) { return h.token, nil }
-	s.d.ClusterEnroll = h.deps.ClusterEnroll
+	s.d.SelfEnroll = tokenEnrollment(h.core.URL(), func() string { return h.token })
 	h.now = h.now.Add(10 * time.Minute)
 	s.Cycle(context.Background())
 	if len(h.core.Enrolled()) != 0 {
@@ -318,4 +315,11 @@ func TestClusterEnrollmentWithAFailedSaveRunsFromMemory(t *testing.T) {
 	if len(h.core.Enrolled()) != 2 {
 		t.Fatal("after a successful save, deleted credentials should lead to a new enrollment")
 	}
+}
+
+// tokenEnrollment self-enrolls against server with whatever token returns.
+func tokenEnrollment(server string, token func() string) *SelfEnrollment {
+	return &SelfEnrollment{Resolve: func() (EnrollTarget, error) {
+		return EnrollTarget{Server: server, AllowInsecureLocalhost: true, Token: token(), Source: "test"}, nil
+	}}
 }

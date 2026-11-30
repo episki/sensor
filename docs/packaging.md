@@ -4,6 +4,7 @@
 |---|---|---|
 | macOS (Intel + Apple silicon) | universal binary (GoReleaser) | done |
 | macOS | `.pkg` installing `/opt/episki-sensor/bin/episki-sensor`, the bundled `osquery.app` + `/Library/LaunchDaemons/com.episki.sensor.plist` (`packaging/macos/build-pkg.sh`) | done, unsigned unless `APPLE_INSTALLER_*` secrets are set |
+| macOS | configuration profile template carrying the deployment key (`packaging/macos/episki-sensor.mobileconfig`; [deployment.md](deployment.md)) | done |
 | macOS | binary signing + notarization (GoReleaser `notarize.macos`, quill) | wired, gated on `APPLE_SIGN_P12*` / `APPLE_NOTARY_*` |
 | macOS | `.pkg` notarization + stapling (`xcrun notarytool`) | wired, gated on secrets |
 | Windows amd64/arm64 | `.exe` + bundled `osqueryi.exe` in a zip; runs as a Windows service (SCM protocol implemented) | done, unsigned |

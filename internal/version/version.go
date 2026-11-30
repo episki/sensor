@@ -15,6 +15,10 @@ var (
 	Commit = "none"
 	// Date is the build date (RFC 3339).
 	Date = "unknown"
+	// DefaultServer is the episki origin used when nothing names one (no
+	// --server, config, managed preference or enroll file). Builds for
+	// another deployment override it at link time.
+	DefaultServer = "https://app.episki.com"
 )
 
 // UserAgent is sent on every request so the server can tell builds apart.

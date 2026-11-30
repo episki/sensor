@@ -20,20 +20,6 @@ type ClusterSource interface {
 	Collect(ctx context.Context) (*k8s.Snapshot, error)
 }
 
-// ClusterEnrollment is how a cluster sensor without credentials enrolls
-// itself. It enrolls only when the store holds no credentials at all: a
-// sensor whose credentials the server rejects (revoked in episki) waits for
-// an operator, exactly as a host sensor does, rather than undoing the
-// revocation with the token.
-type ClusterEnrollment struct {
-	Server                 string
-	AllowInsecureLocalhost bool
-	// Token reads the enrollment token on each attempt. The chart mounts it
-	// from a Kubernetes Secret, which the kubelet updates in place, so a
-	// replaced token is picked up without a restart.
-	Token func() (string, error)
-}
-
 // ClusterState is what a cluster sensor adds to the status file.
 type ClusterState struct {
 	Name    string `json:"name"`
@@ -65,7 +51,7 @@ const clusterRefusedWait = 6 * time.Hour
 func (s *Sensor) clusterCycle(ctx context.Context) time.Duration {
 	if err := s.ensureCreds(); err != nil {
 		if errors.Is(err, creds.ErrNotEnrolled) {
-			return s.clusterEnroll(ctx)
+			return s.selfEnroll(ctx, s.d.Cluster.Identity)
 		}
 		s.recordError(err)
 		return Jitter(notEnrolledWait, 0.2, s.d.Rand)
@@ -168,63 +154,4 @@ func (s *Sensor) maybeReportCluster(ctx context.Context, snap *k8s.Snapshot) {
 	default:
 		s.d.Log.Warn("cluster report not sent; retrying next cycle", "err", err)
 	}
-}
-
-// clusterEnroll enrolls a cluster sensor that holds no credentials, with the
-// token the chart mounted. Re-enrollment keys on the cluster's identity
-// (host.hardware_uuid: the kube-system namespace's uid), so a pod that lost
-// its credentials (an emptyDir state volume, a deleted PVC) lands on the same
-// asset, and the server retires the sensor it replaces.
-func (s *Sensor) clusterEnroll(ctx context.Context) time.Duration {
-	e := s.d.ClusterEnroll
-	if e == nil {
-		s.d.Log.Warn("not enrolled; waiting for credentials", "store", s.d.Store.Location())
-		return Jitter(notEnrolledWait, 0.2, s.d.Rand)
-	}
-	now := s.d.Now()
-	if now.Before(s.nextEnrollTry) {
-		return Jitter(min(s.nextEnrollTry.Sub(now), rejectedWait), 0.1, s.d.Rand)
-	}
-	token, err := e.Token()
-	if err != nil {
-		s.recordError(fmt.Errorf("not enrolled and no enrollment token: %w", err))
-		return Jitter(notEnrolledWait, 0.2, s.d.Rand)
-	}
-	host, err := s.d.Cluster.Identity(ctx)
-	if err != nil {
-		s.recordError(fmt.Errorf("enrolling: %w", err))
-		return s.backoff.Next()
-	}
-	c, err := Enroll(ctx, EnrollOptions{Server: e.Server, Token: token, AllowInsecureLocalhost: e.AllowInsecureLocalhost, Host: &host}, s.d)
-	if errors.Is(err, ErrCredentialsNotSaved) && c != nil {
-		// The server enrolled this sensor (spending a token use and retiring
-		// the sensor before it). Enrolling again would spend another and
-		// retire this one, every cycle, so keep the issued credentials in
-		// memory for the life of the process and retry the save each cycle
-		// (Cycle's persist), with the failure in status.
-		origin, verr := protocol.ValidateServer(c.Server, c.AllowInsecureLocalhost)
-		if verr != nil {
-			s.recordError(fmt.Errorf("enrolling: %w", verr))
-			return s.backoff.Next()
-		}
-		s.creds, s.client = c, s.d.NewClient(origin)
-		s.unsaved, s.unpersisted = true, true
-		s.state.Server, s.state.SensorID, s.state.CredentialsUnsaved = origin, c.SensorID, true
-		s.recordError(fmt.Errorf("enrolled, but the credentials could not be saved; running on the copy in memory and retrying the save every cycle (a restart before it succeeds needs a new enrollment): %w", err))
-		return Jitter(5*time.Second, 0.5, s.d.Rand)
-	}
-	if err != nil {
-		s.recordError(fmt.Errorf("enrolling: %w", err))
-		if errors.Is(err, ErrTokenRefused) {
-			// Unknown, expired, revoked or used up: a new token in the
-			// Secret is picked up on the next attempt.
-			s.nextEnrollTry = now.Add(rejectedWait)
-			return Jitter(rejectedWait, 0.2, s.d.Rand)
-		}
-		return s.backoff.Next()
-	}
-	s.backoff.Reset()
-	s.state.LastError = ""
-	s.d.Log.Info("cluster sensor enrolled", "sensor_id", c.SensorID, "cluster", host.Hostname)
-	return Jitter(5*time.Second, 0.5, s.d.Rand)
 }

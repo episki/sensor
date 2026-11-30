@@ -106,10 +106,23 @@ func enrollToken(o *K8sOptions, env Env) func() (string, error) {
 			return "", errors.New("no enrollment token configured (Helm value enrollment.existingSecret or enrollment.token)")
 		}
 		if !protocol.IsEnrollmentToken(tok) {
-			return "", errors.New("the enrollment token has the wrong shape (expected epe_ followed by 43 characters)")
+			return "", errors.New("the enrollment token has the wrong shape (expected epe_ or epd_ followed by 43 characters)")
 		}
 		return tok, nil
 	}
+}
+
+// clusterEnrollment self-enrolls a cluster sensor with the token the chart
+// mounted (re-read every attempt), at --server.
+func clusterEnrollment(o *K8sOptions, env Env) *sensor.SelfEnrollment {
+	token := enrollToken(o, env)
+	return &sensor.SelfEnrollment{Resolve: func() (sensor.EnrollTarget, error) {
+		tok, err := token()
+		if err != nil {
+			return sensor.EnrollTarget{}, err
+		}
+		return sensor.EnrollTarget{Server: o.Server, AllowInsecureLocalhost: o.Insecure, Token: tok, Source: "the Helm chart's enrollment token"}, nil
+	}}
 }
 
 func cmdK8s(args []string, env Env) error {
@@ -123,14 +136,12 @@ func cmdK8s(args []string, env Env) error {
 		return err
 	}
 	d := sensor.Deps{
-		Store:    env.NewStore(cfg.StateDir),
-		Config:   cfg,
-		Log:      log,
-		StateDir: cfg.StateDir,
-		Cluster:  &k8s.Collector{API: api, ClusterName: o.ClusterName, CloudResourceID: o.CloudResourceID},
-		ClusterEnroll: &sensor.ClusterEnrollment{
-			Server: o.Server, AllowInsecureLocalhost: o.Insecure, Token: enrollToken(o, env),
-		},
+		Store:      env.NewStore(cfg.StateDir),
+		Config:     cfg,
+		Log:        log,
+		StateDir:   cfg.StateDir,
+		Cluster:    &k8s.Collector{API: api, ClusterName: o.ClusterName, CloudResourceID: o.CloudResourceID},
+		SelfEnroll: clusterEnrollment(o, env),
 	}
 	log.Info("in-cluster mode", "cluster", o.ClusterName, "cloud_resource_id", o.CloudResourceID != "", "state_dir", cfg.StateDir)
 	return env.RunService(sensor.New(d).Run)

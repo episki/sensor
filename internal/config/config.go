@@ -85,7 +85,7 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 	if abs, err := filepath.Abs(path); err == nil {
 		c.Path = abs
 	}
-	raw, err := readTrusted(path)
+	raw, err := ReadTrusted(path)
 	switch {
 	case err == nil && strings.TrimSpace(string(raw)) == "":
 		// An empty file is an empty config.
@@ -111,11 +111,12 @@ func Load(path string, getenv func(string) string) (*Config, error) {
 // could have written it. Its settings are never used, not even in part.
 var ErrUntrustedConfig = errors.New("untrusted config file")
 
-// readTrusted reads the config file after checking who could have written
-// it. The file can point the sensor at an osqueryi binary and a state
-// directory, so a planted one is refused rather than read. A missing file is
-// returned as os.ErrNotExist, unchecked.
-func readTrusted(path string) ([]byte, error) {
+// ReadTrusted reads a settings file after checking who could have written
+// it. The config file can point the sensor at an osqueryi binary and a state
+// directory, and an enrollment file or managed preference chooses which
+// workspace and server it reports to, so a planted one is refused rather than
+// read. A missing file is returned as os.ErrNotExist, unchecked.
+func ReadTrusted(path string) ([]byte, error) {
 	if _, err := os.Lstat(path); err != nil {
 		return nil, err
 	}
