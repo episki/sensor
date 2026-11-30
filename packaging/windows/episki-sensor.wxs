@@ -1,33 +1,246 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  SKELETON - not built in CI yet (TODO, with code signing in EAOS-321).
-  WiX v4 source for the episki-sensor MSI: installs episki-sensor.exe (and a
-  pinned osqueryi.exe) to Program Files\episki-sensor and registers the
-  service. Until this ships, use install-service.ps1.
+  WiX v6 source for the episki sensor MSI (x64 and arm64). Built by
+  packaging/windows/build-msi.sh, which pins the WiX tool and extensions:
 
-  Build (on Windows, WiX v4):  wix build episki-sensor.wxs -arch x64 -d Version=1.2.3 -d BinDir=..\..\dist\episki-sensor_windows_amd64_v1
+    packaging/windows/build-msi.sh <version> <x64|arm64> <episki-sensor.exe> <osqueryi.exe> <out.msi>
+
+  Installs, per machine, to %ProgramFiles%\episki-sensor:
+    episki-sensor.exe              LocalSystem service "episki-sensor", auto start,
+                                   restarted 30 s after any failure
+    osqueryi.exe                   the pinned osquery (packaging/osquery.lock)
+    licenses\osquery\*             osquery's license texts
+
+  Public properties (all optional):
+    DEPLOYMENT_KEY=epd_...  saved by `episki-sensor.exe set-deployment-key`, run
+                            as SYSTEM, to %ProgramData%\episki-sensor\enroll.json
+                            (SYSTEM and Administrators only, like the
+                            credentials); the service enrolls itself with it
+                            (docs/deployment.md). Hidden: never written to the
+                            MSI log. A malformed key fails the install.
+    SERVER=https://...      saved with the key; only for an episki other than
+                            https://app.episki.com.
+    NO_BROWSER=1            an interactive install never opens the browser.
+    PURGE=1                 on uninstall, also delete %ProgramData%\episki-sensor
+                            (credentials, state) and HKLM\SOFTWARE\episki\Sensor.
+
+  The saved key lives in the state directory, which an upgrade or uninstall
+  leaves (PURGE=1 deletes it): an upgrade, repair or reinstall pushed without
+  DEPLOYMENT_KEY keeps the key an earlier install saved, and installing again
+  with a new key replaces it.
+
+  Interactive installs (full UI) ask how to connect: approve this PC in the
+  browser (default), or enter a deployment key. The browser path runs
+  episki-sensor.exe "activate" with "begin" as SYSTEM after the service starts, and
+  the Finish page's checked box runs episki-sensor.exe "activate" with "open-url" as
+  the user. Silent installs (/qn, /qb) never show UI or open a browser.
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Package Name="episki sensor" Manufacturer="episki" Version="$(Version)"
-           UpgradeCode="7E3F0B57-5C4B-4C8E-9C61-2D2C8A6B5E14" Scope="perMachine">
-    <MajorUpgrade DowngradeErrorMessage="A newer episki sensor is already installed." />
+           UpgradeCode="7E3F0B57-5C4B-4C8E-9C61-2D2C8A6B5E14" Scope="perMachine"
+           InstallerVersion="500" Compressed="yes">
+    <SummaryInformation Description="episki sensor: read-only device inventory for episki" Manufacturer="episki" />
+    <!--
+      AllowSameVersionUpgrades: build-msi.sh drops a prerelease suffix, so
+      1.2.3-rc.1, 1.2.3-rc.2 and 1.2.3 all build as ProductVersion 1.2.3. With
+      WiX's default each would install as a separate product sharing these
+      files and the service; allowing same-version upgrades makes each replace
+      the one installed. Within one x.y.z the last installed wins (installing
+      an rc over its final release replaces it, with the same files layout);
+      an older x.y.z is still refused below.
+    -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer episki sensor is already installed." />
     <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/episki/sensor" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/episki/sensor/blob/main/docs/deployment.md" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Public properties. Secure: passed from the UI to the elevated install. -->
+    <Property Id="DEPLOYMENT_KEY" Secure="yes" Hidden="yes" />
+    <Property Id="SERVER" Secure="yes" />
+    <Property Id="NO_BROWSER" Secure="yes" />
+    <Property Id="PURGE" Secure="yes" />
+    <!-- The "Connect to episki" choice: browser | key. -->
+    <Property Id="CONNECT_MODE" Value="browser" Secure="yes" />
+    <SetProperty Id="CONNECT_MODE" Value="key" Before="CostInitialize" Sequence="ui" Condition="DEPLOYMENT_KEY" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="episki-sensor">
-        <Component Id="SensorExe" Guid="*">
-          <File Id="EpiskiSensorExe" Source="$(BinDir)\episki-sensor.exe" KeyPath="yes" />
-          <ServiceInstall Id="SensorService" Name="episki-sensor" DisplayName="episki sensor"
-                          Description="Read-only device inventory for episki" Type="ownProcess"
-                          Start="auto" Account="LocalSystem" ErrorControl="normal" Arguments="run" />
-          <ServiceControl Id="SensorServiceControl" Name="episki-sensor" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
-        </Component>
-        <!-- TODO: <Component Id="Osqueryi"> with the pinned, checksum-verified osqueryi.exe -->
+        <Directory Id="LicensesFolder" Name="licenses">
+          <Directory Id="OsqueryLicensesFolder" Name="osquery" />
+        </Directory>
       </Directory>
     </StandardDirectory>
 
-    <Feature Id="Main">
-      <ComponentRef Id="SensorExe" />
+    <ComponentGroup Id="SensorFiles" Directory="INSTALLFOLDER">
+      <Component Id="SensorExe" Bitness="always64">
+        <File Id="EpiskiSensorExe" Source="$(BinDir)\episki-sensor.exe" KeyPath="yes" />
+        <ServiceInstall Id="SensorService" Name="episki-sensor" DisplayName="episki sensor"
+                        Description="Read-only device inventory for episki" Type="ownProcess"
+                        Start="auto" Account="LocalSystem" ErrorControl="normal" Arguments="run" Vital="yes">
+          <!-- Restart 30 s after any failure, forever; reset the count daily. -->
+          <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
+                              ThirdFailureActionType="restart" RestartServiceDelayInSeconds="30"
+                              ResetPeriodInDays="1" />
+        </ServiceInstall>
+        <ServiceControl Id="SensorServiceControl" Name="episki-sensor" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+      <Component Id="Osqueryi" Bitness="always64">
+        <File Id="OsqueryiExe" Source="$(OsqueryDir)\osqueryi.exe" KeyPath="yes" />
+      </Component>
+      <!-- One file per component: unversioned files can't share an auto GUID. -->
+      <Component Id="OsqueryLicense" Directory="OsqueryLicensesFolder" Bitness="always64">
+        <File Id="OsqueryLicenseFile" Source="$(LicenseDir)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Id="OsqueryLicenseApache" Directory="OsqueryLicensesFolder" Bitness="always64">
+        <File Id="OsqueryLicenseApacheFile" Source="$(LicenseDir)\LICENSE-Apache-2.0" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!--
+      The deployment key (and server), saved only when given, by the sensor
+      itself as SYSTEM: the same protected enroll.json the other installers
+      write. The command line holds the key, so the property and the action
+      are hidden from the MSI log.
+    -->
+    <Property Id="SaveDeploymentKey" Hidden="yes" />
+    <SetProperty Id="SaveDeploymentKey" Sequence="execute" Before="SaveDeploymentKey" Condition="DEPLOYMENT_KEY AND NOT SERVER"
+                 Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; set-deployment-key --key &quot;[DEPLOYMENT_KEY]&quot;" />
+    <SetProperty Id="SaveDeploymentKey" Action="SetSaveDeploymentKeyWithServer" Sequence="execute" Before="SaveDeploymentKey" Condition="DEPLOYMENT_KEY AND SERVER"
+                 Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; set-deployment-key --key &quot;[DEPLOYMENT_KEY]&quot; --server &quot;[SERVER]&quot;" />
+    <!-- WixSilentExec, not WixQuietExec: the latter logs the command line (the key). -->
+    <CustomAction Id="SaveDeploymentKey" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixSilentExec"
+                  Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+
+    <Feature Id="Main" Title="episki sensor" Level="1" AllowAbsent="no">
+      <ComponentGroupRef Id="SensorFiles" />
     </Feature>
+
+    <!--
+      Browser approval, interactive installs only: start the device flow as
+      SYSTEM once the service is running (it saves the pending activation and
+      writes the approval URL for the Finish page). Failure never fails the
+      install: the device can still be connected with a key later.
+    -->
+    <SetProperty Id="BeginApproval" Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; activate --begin"
+                 Before="BeginApproval" Sequence="execute" Condition="NOT SERVER" />
+    <!-- With SERVER, approve against that deployment, not the configured or built-in one. -->
+    <SetProperty Id="BeginApproval" Action="SetBeginApprovalWithServer" Before="BeginApproval" Sequence="execute" Condition="SERVER"
+                 Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; activate --begin --server &quot;[SERVER]&quot;" />
+    <CustomAction Id="BeginApproval" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!--
+      Run as the user from the Finish page: open the approval URL. An
+      immediate WixQuietExec reads its command from WixQuietExecCmdLine, not
+      from a property named after the action.
+    -->
+    <SetProperty Id="WixQuietExecCmdLine" Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; activate --open-url"
+                 After="CostFinalize" Sequence="ui" />
+    <CustomAction Id="OpenApproval" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                  Execute="immediate" Return="ignore" />
+
+    <!-- PURGE=1 on a real uninstall (not the removal half of an upgrade). -->
+    <SetProperty Id="PurgeState"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c rmdir /s /q &quot;[CommonAppDataFolder]episki-sensor&quot; &amp; &quot;[System64Folder]reg.exe&quot; delete &quot;HKLM\SOFTWARE\episki\Sensor&quot; /f /reg:64"
+                 Before="PurgeState" Sequence="execute" />
+    <CustomAction Id="PurgeState" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <!-- After the files, before the service starts, so it finds the key at once. -->
+      <Custom Action="SaveDeploymentKey" After="InstallFiles"
+              Condition='DEPLOYMENT_KEY AND NOT REMOVE~="ALL"' />
+      <Custom Action="BeginApproval" After="StartServices"
+              Condition='UILevel = 5 AND CONNECT_MODE = "browser" AND NOT DEPLOYMENT_KEY AND NO_BROWSER &lt;&gt; "1" AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT REMOVE' />
+      <Custom Action="PurgeState" After="RemoveFiles"
+              Condition='REMOVE = "ALL" AND PURGE = "1" AND NOT UPGRADINGPRODUCTCODE' />
+    </InstallExecuteSequence>
+
+    <UIRef Id="EpiskiUI" />
   </Package>
+
+  <Fragment>
+    <UI Id="EpiskiUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="WelcomeDlg" />
+      <DialogRef Id="VerifyReadyDlg" />
+      <DialogRef Id="MaintenanceWelcomeDlg" />
+      <DialogRef Id="MaintenanceTypeDlg" />
+
+      <!-- New install: Welcome > Connect > Ready. An upgrade skips Connect. -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="ConnectDlg" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed OR WIX_UPGRADE_DETECTED" />
+
+      <Publish Dialog="ConnectDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
+      <!-- Browser: forget any key typed earlier, and offer the Finish checkbox. -->
+      <Publish Dialog="ConnectDlg" Control="Next" Property="DEPLOYMENT_KEY" Value="{}" Order="1" Condition='CONNECT_MODE = "browser"' />
+      <Publish Dialog="ConnectDlg" Control="Next" Property="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open episki to approve this PC" Order="2" Condition='CONNECT_MODE = "browser" AND NO_BROWSER &lt;&gt; "1"' />
+      <Publish Dialog="ConnectDlg" Control="Next" Property="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="{}" Order="3" Condition='CONNECT_MODE = "key"' />
+      <!-- A key is required in key mode. -->
+      <Publish Dialog="ConnectDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="4" Condition='CONNECT_MODE = "browser" OR DEPLOYMENT_KEY' />
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="ConnectDlg" Order="1" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="NOT Installed AND WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="3" Condition="Installed" />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="OpenApproval" Order="1"
+               Condition='WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT AND NOT Installed' />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+    </UI>
+
+    <!-- The Finish page's checkbox starts checked (shown only for the browser path). -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+
+  <Fragment>
+    <UI>
+      <Dialog Id="ConnectDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Connect to episki" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose how this PC joins your episki workspace." />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+
+        <Control Id="Mode" Type="RadioButtonGroup" X="20" Y="60" Width="330" Height="90" Property="CONNECT_MODE">
+          <RadioButtonGroup Property="CONNECT_MODE">
+            <RadioButton Value="browser" X="0" Y="0" Width="330" Height="15" Text="&amp;Approve this PC in my browser after installing" />
+            <RadioButton Value="key" X="0" Y="45" Width="330" Height="15" Text="&amp;Enter a deployment key" />
+          </RadioButtonGroup>
+        </Control>
+        <Control Id="BrowserHelp" Type="Text" X="38" Y="77" Width="312" Height="24" NoPrefix="yes"
+                 Text="episki opens when setup finishes. Sign in and approve this PC; it is then reported as yours." />
+        <Control Id="KeyHelp" Type="Text" X="38" Y="122" Width="312" Height="15" NoPrefix="yes"
+                 Text="From Assets &gt; Sensors &gt; Deploy in episki (starts with epd_)." />
+        <Control Id="Key" Type="Edit" X="38" Y="140" Width="312" Height="18" Property="DEPLOYMENT_KEY" Password="yes" Text="{128}"
+                 DisableCondition='CONNECT_MODE &lt;&gt; "key"' EnableCondition='CONNECT_MODE = "key"' />
+
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+    </UI>
+  </Fragment>
 </Wix>

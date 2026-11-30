@@ -116,7 +116,45 @@ type EnrollRequest struct {
 	OsqueryVersion *string   `json:"osquery_version"`
 }
 
-// EnrollResponse is what POST /enroll returns. Secret is shown once.
+// DeviceHost is the preview of this device a person sees when approving it
+// in the browser (POST /device/start). Only what identifies the machine to
+// its owner: no addresses, serials or hardware ids.
+type DeviceHost struct {
+	Hostname      string  `json:"hostname"`
+	OSFamily      string  `json:"os_family"`
+	OSName        *string `json:"os_name,omitempty"`
+	OSVersion     *string `json:"os_version,omitempty"`
+	HardwareModel *string `json:"hardware_model,omitempty"`
+}
+
+// DeviceStartRequest is the body of POST /device/start.
+type DeviceStartRequest struct {
+	Host DeviceHost `json:"host"`
+}
+
+// DeviceStartResponse is what POST /device/start returns: a device code the
+// sensor polls with (a credential until it expires) and a short user code a
+// person confirms at the verification URI.
+type DeviceStartResponse struct {
+	DeviceCode              string `json:"device_code"`
+	UserCode                string `json:"user_code"`
+	VerificationURI         string `json:"verification_uri"`
+	VerificationURIComplete string `json:"verification_uri_complete"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval"`
+}
+
+// DeviceTokenRequest is the body of POST /device/token: the device code and
+// the same host facts and versions as an enrollment.
+type DeviceTokenRequest struct {
+	DeviceCode     string    `json:"device_code"`
+	Host           HostFacts `json:"host"`
+	SensorVersion  *string   `json:"sensor_version"`
+	OsqueryVersion *string   `json:"osquery_version"`
+}
+
+// EnrollResponse is what POST /enroll (and an approved POST /device/token)
+// returns. Secret is shown once.
 type EnrollResponse struct {
 	SensorID  string `json:"sensor_id"`
 	Secret    string `json:"secret"`

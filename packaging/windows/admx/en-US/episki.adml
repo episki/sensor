@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                           revision="1.0" schemaVersion="1.0"
+                           xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>episki sensor</displayName>
+  <description>Settings for the episki sensor.</description>
+  <resources>
+    <stringTable>
+      <string id="SUPPORTED_EpiskiSensor">episki sensor (any version with self-enrollment)</string>
+      <string id="Cat_episki">episki</string>
+      <string id="Cat_Sensor">Sensor</string>
+      <string id="DeploymentKey">Deployment key</string>
+      <string id="DeploymentKey_Help">The deployment key (epd_...) the episki sensor enrolls this computer with. Create one in episki under Assets &gt; Sensors &gt; Deploy.
+
+A sensor that is not yet enrolled reads this key about once a minute and enrolls itself; a sensor that is already enrolled ignores it. A key episki refuses (revoked or expired) is tried again hourly.
+
+This setting takes precedence over a key saved by the installer. Local users can read policy values, so treat the key as known to the devices it is deployed to: it can only enroll devices, and you can revoke or rotate it in episki at any time.
+
+Not configured or disabled: the sensor uses a key saved by the installer, if any.</string>
+      <string id="Server">episki server</string>
+      <string id="Server_Help">The episki origin the sensor enrolls with, for example https://app.episki.com. Set this only for an episki other than https://app.episki.com.
+
+Not configured or disabled: https://app.episki.com, unless the installer saved another.</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="DeploymentKey">
+        <textBox refId="DeploymentKey_Value">
+          <label>Deployment key:</label>
+        </textBox>
+      </presentation>
+      <presentation id="Server">
+        <textBox refId="Server_Value">
+          <label>Server (https://...):</label>
+          <defaultValue>https://app.episki.com</defaultValue>
+        </textBox>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

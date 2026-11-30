@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +32,7 @@ import (
 
 var (
 	secretRE = regexp.MustCompile(`^eps_[A-Za-z0-9_-]{43}$`)
-	tokenRE  = regexp.MustCompile(`^epe_[A-Za-z0-9_-]{43}$`)
+	tokenRE  = regexp.MustCompile(`^ep[ed]_[A-Za-z0-9_-]{43}$`)
 )
 
 // Grace mirrors SENSOR_SECRET_GRACE_MS.
@@ -130,6 +131,26 @@ type Core struct {
 	// ClusterRefusal, when set, is the status every POST /cluster answers
 	// (409 with sensor_not_cluster, 413 with sensor_payload_too_large).
 	ClusterRefusal int
+
+	// Browser approvals (POST /device/start, /device/token), by user code.
+	Devices map[string]*DeviceAuth
+	// DeviceStarts are the /device/start bodies.
+	DeviceStarts []map[string]any
+	// DevicePolls counts /device/token requests.
+	DevicePolls int
+	// SlowDownNext makes the next poll of a pending approval answer slow_down.
+	SlowDownNext bool
+	// DeviceInterval is the poll interval /device/start asks for (0: 5 s).
+	DeviceInterval int
+}
+
+// DeviceAuth is one browser approval's server-side row.
+type DeviceAuth struct {
+	UserCode       string
+	DeviceCodeHash string
+	Host           map[string]any
+	// Status: pending, approved, denied, consumed or expired.
+	Status string
 }
 
 // HeldFile is one collected file the fake has on record.
@@ -147,6 +168,20 @@ type pendingUpload struct {
 
 // NewToken returns a well-formed enrollment token.
 func NewToken() string { return "epe_" + randBody() }
+
+// NewDeploymentKey returns a well-formed deployment key.
+func NewDeploymentKey() string { return "epd_" + randBody() }
+
+// Unlimited is the use count of a deployment key with no cap.
+const Unlimited = -1
+
+// AddToken registers an enrollment token or deployment key with uses
+// remaining (Unlimited: no cap).
+func (c *Core) AddToken(token string, uses int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Tokens[token] = uses
+}
 
 func randBody() string {
 	b := make([]byte, 32)
@@ -171,6 +206,8 @@ func New(token string) *Core {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/sensor/v1/enroll", c.enroll)
+	mux.HandleFunc("POST /api/sensor/v1/device/start", c.deviceStart)
+	mux.HandleFunc("POST /api/sensor/v1/device/token", c.deviceToken)
 	mux.HandleFunc("GET /api/sensor/v1/config", c.config)
 	mux.HandleFunc("POST /api/sensor/v1/checkin", c.checkin)
 	mux.HandleFunc("POST /api/sensor/v1/rotate", c.rotate)
@@ -283,7 +320,7 @@ func (c *Core) enroll(w http.ResponseWriter, r *http.Request) {
 	token, _ := body["token"].(string)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !tokenRE.MatchString(token) || c.Tokens[token] <= 0 {
+	if uses, known := c.Tokens[token]; !tokenRE.MatchString(token) || !known || (uses <= 0 && uses != Unlimited) {
 		fail(w, 401, "Unauthorized", nil)
 		return
 	}
@@ -291,7 +328,16 @@ func (c *Core) enroll(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Not Found", nil)
 		return
 	}
-	c.Tokens[token]--
+	if c.Tokens[token] != Unlimited {
+		c.Tokens[token]--
+	}
+	c.Enrollments = append(c.Enrollments, body)
+	ok(w, c.issue(body))
+}
+
+// issue creates a sensor for an accepted enrollment body (c.mu held) and
+// returns the /enroll response.
+func (c *Core) issue(body map[string]any) map[string]any {
 	c.seq++
 	id := "00000000-0000-4000-8000-" + leftPad(strconv.Itoa(c.seq), 12)
 	secret := "eps_" + randBody()
@@ -304,13 +350,121 @@ func (c *Core) enroll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	c.Sensors[id] = &Sensor{ID: id, SecretHash: digest(secret), Cluster: host["hardware_type"] == "k8s_cluster", HardwareUUID: hw}
-	c.Enrollments = append(c.Enrollments, body)
-	ok(w, map[string]any{
+	return map[string]any{
 		"sensor_id":  id,
 		"secret":     secret,
 		"asset_id":   "aaaaaaaa-0000-4000-8000-" + leftPad(strconv.Itoa(c.seq), 12),
 		"config_url": c.srv.URL + "/api/sensor/v1/config",
+	}
+}
+
+var deviceCodeRE = regexp.MustCompile(`^epc_[A-Za-z0-9_-]{43}$`)
+
+func (c *Core) deviceStart(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := readJSON(r, &body); err != nil {
+		fail(w, 400, "Invalid request", nil)
+		return
+	}
+	host, _ := body["host"].(map[string]any)
+	if s, _ := host["hostname"].(string); strings.TrimSpace(s) == "" {
+		fail(w, 400, "Required", map[string]any{"field": "host.hostname"})
+		return
+	}
+	if s, _ := host["os_family"].(string); s == "" {
+		fail(w, 400, "Required", map[string]any{"field": "host.os_family"})
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Devices == nil {
+		c.Devices = map[string]*DeviceAuth{}
+	}
+	code := "epc_" + randBody()
+	c.seq++
+	user := fmt.Sprintf("ABCD-%04d", c.seq%10000)
+	c.Devices[user] = &DeviceAuth{UserCode: user, DeviceCodeHash: digest(code), Host: host, Status: "pending"}
+	c.DeviceStarts = append(c.DeviceStarts, body)
+	uri := c.srv.URL + "/sensors/activate"
+	interval := c.DeviceInterval
+	if interval <= 0 {
+		interval = 5
+	}
+	ok(w, map[string]any{
+		"device_code":               code,
+		"user_code":                 user,
+		"verification_uri":          uri,
+		"verification_uri_complete": uri + "?code=" + user,
+		"expires_in":                900,
+		"interval":                  interval,
 	})
+}
+
+func (c *Core) deviceToken(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	if err := readJSON(r, &body); err != nil {
+		fail(w, 400, "Invalid request", nil)
+		return
+	}
+	code, _ := body["device_code"].(string)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.DevicePolls++
+	var d *DeviceAuth
+	if deviceCodeRE.MatchString(code) {
+		for _, x := range c.Devices {
+			if x.DeviceCodeHash == digest(code) {
+				d = x
+			}
+		}
+	}
+	deviceErr := func(code string) { fail(w, 400, "Bad Request", map[string]any{"code": code}) }
+	switch {
+	case d == nil || d.Status == "consumed" || d.Status == "expired":
+		deviceErr("expired_token")
+	case d.Status == "denied":
+		deviceErr("access_denied")
+	case d.Status == "pending" && c.SlowDownNext:
+		c.SlowDownNext = false
+		deviceErr("slow_down")
+	case d.Status == "pending":
+		deviceErr("authorization_pending")
+	default: // approved
+		if !validHost(w, body) {
+			return
+		}
+		if c.FlagOff {
+			fail(w, 404, "Not Found", nil)
+			return
+		}
+		d.Status = "consumed"
+		c.Enrollments = append(c.Enrollments, body)
+		ok(w, c.issue(body))
+	}
+}
+
+// SetDevice sets a browser approval's status (approved, denied, expired) by
+// its user code, as the person (or the clock) would; false if unknown.
+func (c *Core) SetDevice(userCode, status string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d := c.Devices[userCode]
+	if d == nil {
+		return false
+	}
+	d.Status = status
+	return true
+}
+
+// Device returns a copy of a browser approval by user code.
+func (c *Core) Device(userCode string) (DeviceAuth, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d := c.Devices[userCode]
+	if d == nil {
+		return DeviceAuth{}, false
+	}
+	return *d, true
 }
 
 func leftPad(s string, n int) string {
@@ -1062,4 +1216,30 @@ func (c *Core) collections(w http.ResponseWriter, r *http.Request) {
 	c.CollectionReports = append(c.CollectionReports, body)
 	c.seq++
 	ok(w, map[string]any{"ok": true, "run_id": "cccccccc-0000-4000-8000-" + leftPad(strconv.Itoa(c.seq), 12)})
+}
+
+// Uses returns a token's remaining uses and whether the server knows it.
+func (c *Core) Uses(token string) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n, ok := c.Tokens[token]
+	return n, ok
+}
+
+// SetDeviceInterval sets the poll interval later /device/start calls ask for.
+func (c *Core) SetDeviceInterval(seconds int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.DeviceInterval = seconds
+}
+
+// UserCodes lists the browser approvals' user codes.
+func (c *Core) UserCodes() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for code := range c.Devices {
+		out = append(out, code)
+	}
+	return out
 }

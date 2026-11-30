@@ -32,12 +32,15 @@ double of the server side.
 
 | Credential | Shape | Issued by | Used for |
 |---|---|---|---|
-| Enrollment token | `epe_` + 43 base64url chars | an episki admin (Assets > Sensors) | `POST /enroll` body only |
+| Enrollment token | `epe_` + 43 base64url chars | an episki admin (Assets > Sensors); expires within 30 days, limited uses | `POST /enroll` body only |
+| Deployment key | `epd_` + 43 base64url chars | an episki admin (Assets > Sensors > Deploy); no expiry and no use limit unless the admin sets them; revocable | `POST /enroll` body only, exactly like a token. What MDM profiles, Group Policy and installers carry ([deployment.md](deployment.md)) |
+| Device code | `epc_` + 43 base64url chars | the server, in `/device/start`; expires in 15 minutes, single use | `POST /device/token` body only, to collect a browser approval |
 | Sensor secret | `eps_` + 43 base64url chars | the server, once, in the `/enroll` response; afterwards the sensor generates each replacement itself (`/rotate` `next_secret`) | `Authorization: Bearer eps_…` on every other route |
 
-The server stores only the SHA-256 of each. The sensor never logs either; any
-`eps_…` / `epe_…` string in a log line or error is replaced with
-`eps_[REDACTED]` (`internal/redact`).
+The server stores only the SHA-256 of each. The sensor never logs any of
+them; any `eps_…` / `epe_…` / `epd_…` (and `epc_…`, a browser-approval device
+code) string in a log line or error is replaced with `<prefix>_[REDACTED]`
+(`internal/redact`).
 
 **Rotation grace.** After `POST /rotate`, the secret that authenticated the
 rotation becomes the *previous* secret and keeps authenticating every route
@@ -75,7 +78,8 @@ The sensor branches on the HTTP status and, where present, `data.code`:
 
 ### `POST /api/sensor/v1/enroll`
 
-No `Authorization`. The token is the credential.
+No `Authorization`. The token is the credential: an enrollment token
+(`epe_…`) or a deployment key (`epd_…`); the server tells them apart.
 
 ```json
 {
@@ -101,6 +105,73 @@ The secret is shown once. The sensor validates its shape, stores
 
 Enrolling hardware that already has a live sensor in the workspace (same
 `host.hardware_uuid`) revokes the earlier sensor and carries its asset over.
+
+**Self-enrollment.** `episki-sensor run` with no stored credentials looks for
+a key on every cycle (about once a minute), in this order, the first present
+winning: macOS managed preferences (`com.episki.sensor`: `DeploymentKey`,
+`Server`), the Windows registry (`HKLM\SOFTWARE\Policies\episki\Sensor`,
+then `HKLM\SOFTWARE\episki\Sensor`), `<state dir>/enroll.json`
+(`{"deployment_key", "server"}`), then `EPISKI_SENSOR_ENROLL_TOKEN`. A source
+that is present but unusable (malformed, writable by a non-administrator, or,
+for `enroll.json`, readable by anyone but the sensor's user) is reported in
+`status` and never skipped in favour of a lower one. The server is the one
+the source names, else the configured `server`, else `https://app.episki.com`.
+On `401` it waits an hour before trying again (re-reading the key). It never
+enrolls while it holds credentials, even ones the server rejects: a revoked
+sensor stays revoked.
+
+### Browser approval: `POST /api/sensor/v1/device/start`, `POST /device/token`
+
+For a person installing the sensor on their own device, with no key: the
+sensor gets a short code, the person signs in to episki in a browser and
+approves the device into a workspace, and the sensor, polling, receives its
+identity. The device is owned by the person who approved it. The flow is
+RFC 8628's device authorization grant. Neither route takes `Authorization`.
+
+`POST /device/start`, body: only what lets a person recognise their machine
+(no hardware ids, serials or addresses):
+
+```json
+{ "host": { "hostname": "jdoe-mbp", "os_family": "macos",
+            "os_name": "macOS", "os_version": "26.1", "hardware_model": "Mac16,7" } }
+```
+
+Response `200`:
+
+```json
+{ "device_code": "epc_…", "user_code": "WXYZ-2345",
+  "verification_uri": "https://<origin>/sensors/activate",
+  "verification_uri_complete": "https://<origin>/sensors/activate?code=WXYZ-2345",
+  "expires_in": 900, "interval": 5 }
+```
+
+The sensor refuses a response whose verification URIs are not on the origin
+it asked, so it never points anyone elsewhere. `429` is the per-IP limit.
+
+`POST /device/token`, body: the device code with the same `host`,
+`sensor_version` and `osquery_version` as `/enroll`. Until the device is
+approved the answer is `400` with `data.code`:
+
+| `data.code` | Meaning | Sensor behaviour |
+|---|---|---|
+| `authorization_pending` | nobody has approved it yet | poll again after `interval` |
+| `slow_down` | polled faster than `interval` | add 5 s to the interval for good |
+| `access_denied` | the person denied it | stop; forget the code |
+| `expired_token` | expired, already used, or unknown | stop; forget the code |
+
+Once approved, the first poll gets `200` with exactly `/enroll`'s response
+(`sensor_id`, `secret`, `asset_id`, `config_url`); the code is then spent.
+
+`episki-sensor activate` runs the whole flow in the terminal (URL, code,
+wait). `activate --begin` only starts it, saving the pending approval as
+`<state dir>/pending-activation.json` (protected like the credentials, since
+the device code is a credential until it expires) and printing the URL and
+code as JSON; the service then polls it whenever it has no credentials and no
+deployment key, and deletes it when the approval succeeds, is denied or
+expires. The installers use `--begin` (see [deployment.md](deployment.md)).
+On Windows `--begin` also writes `activation-url.txt` beside it, readable by
+Users, for `activate --open-url` run as the installing user; it holds only the
+URL.
 
 ### `GET /api/sensor/v1/config`
 
@@ -530,7 +601,8 @@ Unknown optional fields are omitted, never sent empty.
 | macOS | `/Library/Application Support/episki-sensor/credentials.json` | same as Linux (root). The sensor runs as a launchd daemon, which has no login keychain; the System keychain needs cgo or `/usr/bin/security`, and v1 does neither (see README *Security model*). |
 | Windows | `%ProgramData%\episki-sensor\credentials.dpapi` | directory and file owned by Administrators, DACL SYSTEM + Administrators only (protected, not inherited); a directory owned by another user or a junction is refused, as is a file anyone else may read or change; content encrypted with DPAPI (machine scope, fixed entropy) |
 
-`EPISKI_SENSOR_STATE_DIR` moves all of it.
+A saved deployment key (`enroll.json`, beside the credentials) has the same
+protection on every OS. `EPISKI_SENSOR_STATE_DIR` moves all of it.
 
 ## Open server items
 

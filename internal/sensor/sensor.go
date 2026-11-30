@@ -22,6 +22,7 @@ import (
 	"github.com/episki/sensor/internal/osquery"
 	"github.com/episki/sensor/internal/posture"
 	"github.com/episki/sensor/internal/protocol"
+	"github.com/episki/sensor/internal/redact"
 	"github.com/episki/sensor/internal/sqlguard"
 	"github.com/episki/sensor/internal/version"
 )
@@ -85,9 +86,9 @@ type Deps struct {
 	// used, and each cycle also posts the node and workload sets
 	// (cluster.go).
 	Cluster ClusterSource
-	// ClusterEnroll is how a cluster sensor without credentials enrolls
-	// itself (nil: it waits, like a host sensor).
-	ClusterEnroll *ClusterEnrollment
+	// SelfEnroll is how a sensor without credentials enrolls itself (nil: it
+	// waits for `episki-sensor enroll`).
+	SelfEnroll *SelfEnrollment
 }
 
 func (d *Deps) fill() {
@@ -144,7 +145,15 @@ type Sensor struct {
 	collections        map[string]*CollectionState // nil until seeded from state
 	// Cluster mode (cluster.go).
 	nextClusterTry time.Time
-	nextEnrollTry  time.Time
+	// nextEnrollTry holds off self-enrollment after a refused key
+	// (selfenroll.go).
+	nextEnrollTry time.Time
+	// A pending browser approval being polled (activation.go).
+	activationCode     string // the device code the fields below belong to
+	nextActivationPoll time.Time
+	activationSlowdown time.Duration
+	activationHost     *protocol.HostFacts
+	activationOsquery  *string
 }
 
 // New builds a sensor.
@@ -194,10 +203,9 @@ func (s *Sensor) Cycle(ctx context.Context) time.Duration {
 	}
 	if err := s.ensureCreds(); err != nil {
 		if errors.Is(err, creds.ErrNotEnrolled) {
-			s.d.Log.Warn("not enrolled; waiting for credentials", "store", s.d.Store.Location())
-		} else {
-			s.recordError(err)
+			return s.selfEnroll(ctx, nil)
 		}
+		s.recordError(err)
 		return Jitter(notEnrolledWait, 0.2, s.d.Rand)
 	}
 	if s.unsaved {
@@ -273,7 +281,9 @@ func (s *Sensor) failure(err error) time.Duration {
 
 func (s *Sensor) recordError(err error) {
 	s.d.Log.Warn("cycle failed", "err", err, "failures", s.backoff.Failures())
-	s.state.LastError = err.Error()
+	// Status shows it and state.json keeps it: never a credential, even one
+	// quoted by an error (a malformed enrollment file, say).
+	s.state.LastError = redact.String(err.Error())
 	s.state.LastErrorAt = s.d.Now()
 }
 

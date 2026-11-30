@@ -97,15 +97,15 @@ func TestRefusesUntrustedConfigFile(t *testing.T) {
 		})
 	}
 	// The same refusal applies to the platform default path when it exists:
-	// readTrusted is the only reader.
+	// ReadTrusted is the only reader.
 	t.Run("default path uses the same reader", func(t *testing.T) {
 		p := filepath.Join(privateDir(t), "config.json")
 		writeConfig(t, p, body)
 		if err := os.Chmod(p, 0o666); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readTrusted(p); !errors.Is(err, ErrUntrustedConfig) {
-			t.Fatalf("readTrusted = %v", err)
+		if _, err := ReadTrusted(p); !errors.Is(err, ErrUntrustedConfig) {
+			t.Fatalf("ReadTrusted = %v", err)
 		}
 	})
 }

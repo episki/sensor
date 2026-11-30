@@ -3,13 +3,18 @@
 | Platform | Artifact | Status |
 |---|---|---|
 | macOS (Intel + Apple silicon) | universal binary (GoReleaser) | done |
-| macOS | `.pkg` installing `/opt/episki-sensor/bin/episki-sensor`, the bundled `osquery.app` + `/Library/LaunchDaemons/com.episki.sensor.plist` (`packaging/macos/build-pkg.sh`) | done, unsigned unless `APPLE_INSTALLER_*` secrets are set |
-| macOS | binary signing + notarization (GoReleaser `notarize.macos`, quill) | wired, gated on `APPLE_SIGN_P12*` / `APPLE_NOTARY_*` |
-| macOS | `.pkg` notarization + stapling (`xcrun notarytool`) | wired, gated on secrets |
-| Windows amd64/arm64 | `.exe` + bundled `osqueryi.exe` in a zip; runs as a Windows service (SCM protocol implemented) | done, unsigned |
-| Windows | `sc.exe` install script (`packaging/windows/install-service.ps1`) | done |
-| Windows | MSI (`packaging/windows/episki-sensor.wxs`, WiX v4) | **TODO**: skeleton only, not built in CI |
-| Windows | Authenticode signing | **TODO** (EAOS-321); a gated placeholder step exists |
+| macOS | distribution `.pkg` (productbuild; one hidden component, startup disk only, Intel + Apple silicon, macOS 12+) installing `/opt/episki-sensor/bin/episki-sensor`, the bundled `osquery.app` + `/Library/LaunchDaemons/com.episki.sensor.plist` (`packaging/macos/build-pkg.sh`) | done; signed (Developer ID Installer), notarized and stapled on every final release |
+| macOS | payload-free uninstall `.pkg` for MDM uninstall policies (`packaging/macos/build-uninstall-pkg.sh`) | done, signed like the installer |
+| macOS | configuration profile template carrying the deployment key (`packaging/macos/episki-sensor.mobileconfig`; [deployment.md](deployment.md)) | done |
+| macOS | binary signing + notarization (GoReleaser `notarize.macos`, quill), verified for team `652X3X3JGK` | done; required on final releases |
+| macOS | `.pkg` notarization + stapling (`xcrun notarytool`), both packages, checked with `pkgutil --check-signature`, `stapler validate` and `spctl` | done; required on final releases |
+| Windows amd64/arm64 | `.exe` + bundled `osqueryi.exe` in a zip; runs as a Windows service (SCM protocol implemented) | done; the zip is rebuilt with the signed exe on releases |
+| Windows x64/arm64 | MSI (`packaging/windows/episki-sensor.wxs`, WiX 6.0.2 pinned in `build-msi.sh`): service, bundled osquery, `DEPLOYMENT_KEY` / `SERVER` / `NO_BROWSER` / `PURGE` properties, "Connect to episki" page for interactive installs. Built by release.yml's `windows-msi` job; CI's `windows msi` job builds it and does a real silent install / uninstall on the runner | done; signed on final releases |
+| Windows | Group Policy template (`packaging/windows/admx/`, release asset `episki-sensor-admx.zip`) | done |
+| Windows | `sc.exe` install script (`packaging/windows/install-service.ps1`), the no-MSI fallback | done |
+| Windows | Authenticode signing (`episki-sensor.exe`, both MSIs) with Azure Artifact Signing, RFC 3161 timestamped, checked with `Get-AuthenticodeSignature`; `osqueryi.exe` keeps osquery's own signature | done; required on final releases |
+| all | `install.sh` (macOS, Linux) and `install.ps1` (Windows): download, verify against `checksums.txt`, install, save the deployment key | done |
+| all | stable asset names (`releases/latest/download/<name>`, listed in [deployment.md](deployment.md#downloads)) and one `checksums.txt` covering every asset, written by release.yml's `checksums` job | done |
 | Linux amd64/arm64 | binaries, `.deb`, `.rpm` (nfpm) with the bundled osquery and a hardened systemd unit | done |
 | Docker | `ghcr.io/episki/sensor` multi-arch, distroless/static, non-root | done; `run` reports the container's own facts (no osqueryi in the image) |
 | Kubernetes | Helm chart `packaging/helm/episki-sensor` running the image as `episki-sensor k8s` (one per cluster) | done in-repo; not yet published to a chart repository. `go test ./packaging/helm/` checks the ClusterRole and renders the templates; run `helm lint` before a chart release |
@@ -47,13 +52,27 @@ To upgrade: change `packaging/osquery.lock` (the comment at its top shows how
 to get the digests), run `scripts/fetch-osquery.sh all`, and let CI's
 `bundled osquery` jobs run the new binaries.
 
-## Signing secrets (none required)
+## Signing
+
+A **final release** (tag `vX.Y.Z`) is signed on every platform or not built:
+release.yml's `signing-preflight` job fails the run, before anything is
+built, if any secret below is missing. A **prerelease** (`vX.Y.Z-rc.1`)
+signs what it has credentials for and warns about the rest. Each signature
+is verified in the workflow before upload.
+
+The Apple secrets have the same names and values as in `episki/desktop`
+(add them to this repository, or make them organization secrets shared by
+both).
 
 | Secret | Used by |
 |---|---|
-| `APPLE_SIGN_P12`, `APPLE_SIGN_P12_PASSWORD` | GoReleaser binary signing (Developer ID Application, base64 p12) |
-| `APPLE_NOTARY_ISSUER_ID`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_KEY` | notarization (App Store Connect API key) |
-| `APPLE_INSTALLER_P12`, `APPLE_INSTALLER_P12_PASSWORD`, `APPLE_INSTALLER_IDENTITY` | `.pkg` signing (Developer ID Installer) |
-| `vars.WINDOWS_SIGNING_ENABLED` | placeholder gate for EAOS-321 |
+| `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD` | the binary: Developer ID Application certificate as a base64 `.p12`, and its password |
+| `MAC_INSTALLER_CSC_LINK`, `MAC_INSTALLER_CSC_KEY_PASSWORD` | the `.pkg` files: **Developer ID Installer** certificate (a separate certificate; only the Apple account holder can create it), base64 `.p12` and password |
+| `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | notarization of the binary and both packages: App Store Connect API key (Developer role) |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | Windows: the Entra app registration allowed to sign (granted the certificate profile signer role on the signing account) |
+| `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` | Windows: the Azure Artifact Signing account's regional endpoint (e.g. `https://eus.codesigning.azure.net/`), account name and public-trust certificate profile |
+
+The Apple team id the workflow expects is `APPLE_TEAM_ID` at the top of
+release.yml (`652X3X3JGK`, episki LLC).
 
 Releases are created as drafts; a maintainer publishes after checking them.

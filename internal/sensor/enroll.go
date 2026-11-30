@@ -47,7 +47,7 @@ func Enroll(ctx context.Context, o EnrollOptions, d Deps) (*creds.Credentials, e
 		return nil, err
 	}
 	if !protocol.IsEnrollmentToken(o.Token) {
-		return nil, errors.New("enrollment token has the wrong shape (expected epe_ followed by 43 characters)")
+		return nil, errors.New("enrollment token has the wrong shape (expected epe_ or epd_ followed by 43 characters)")
 	}
 	if existing, err := d.Store.Load(); err == nil && existing != nil && !o.Force {
 		return nil, ErrAlreadyEnrolled
@@ -58,6 +58,14 @@ func Enroll(ctx context.Context, o EnrollOptions, d Deps) (*creds.Credentials, e
 	if o.Host != nil {
 		return enrollHost(ctx, o, d, origin, *o.Host, nil)
 	}
+	host, osqv := gatherHost(ctx, d)
+	return enrollHost(ctx, o, d, origin, host, osqv)
+}
+
+// gatherHost collects this host's facts for enrollment: the identity queries
+// when osquery is available, else native facts, with a minted hardware id
+// when there is none.
+func gatherHost(ctx context.Context, d Deps) (protocol.HostFacts, *string) {
 	res := hostfacts.Results{}
 	var osqv *string
 	if d.Runner != nil && d.Runner.Available() == nil {
@@ -82,7 +90,7 @@ func Enroll(ctx context.Context, o EnrollOptions, d Deps) (*creds.Credentials, e
 		// in the credentials, so this host stays one asset across check-ins.
 		host.HardwareUUID = "episki-sensor-" + randomHex(16)
 	}
-	return enrollHost(ctx, o, d, origin, host, osqv)
+	return host, osqv
 }
 
 // enrollHost trades the token and host facts for a sensor identity and
@@ -124,14 +132,20 @@ func enrollHost(ctx context.Context, o EnrollOptions, d Deps, origin string, hos
 		}
 		return nil, err
 	}
+	return storeEnrollment(d, origin, o.AllowInsecureLocalhost, resp, host.HardwareUUID)
+}
+
+// storeEnrollment saves the identity the server issued (by /enroll or an
+// approved /device/token).
+func storeEnrollment(d Deps, origin string, insecure bool, resp *protocol.EnrollResponse, hardwareUUID string) (*creds.Credentials, error) {
 	c := &creds.Credentials{
 		Server:                 origin,
-		AllowInsecureLocalhost: o.AllowInsecureLocalhost,
+		AllowInsecureLocalhost: insecure,
 		SensorID:               resp.SensorID,
 		AssetID:                resp.AssetID,
 		Secret:                 resp.Secret,
 		EnrolledAt:             d.Now().UTC(),
-		HardwareUUID:           host.HardwareUUID,
+		HardwareUUID:           hardwareUUID,
 	}
 	if err := d.Store.Save(c); err != nil {
 		// The server already counted the enrollment; without the secret the

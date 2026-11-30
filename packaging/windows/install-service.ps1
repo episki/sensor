@@ -1,10 +1,15 @@
-# Install episki-sensor as a Windows service without an MSI (the MSI is a
-# TODO, see episki-sensor.wxs). Run from an elevated PowerShell in the folder
-# holding episki-sensor.exe (and, optionally, a pinned osqueryi.exe).
+# Fallback for when the MSI cannot be used: install episki-sensor as a Windows
+# service from the release zip. Prefer episki-sensor-windows-<arch>.msi
+# (docs/deployment.md); a machine set up with this script needs
+# uninstall-service.ps1 before the MSI can be installed. Run from an elevated
+# PowerShell in the folder holding episki-sensor.exe and osqueryi.exe.
 #
 #   .\install-service.ps1
-#   & "$env:ProgramFiles\episki-sensor\episki-sensor.exe" enroll --server https://<origin> --token-file token.txt
+#   'epd_...' | & "$env:ProgramFiles\episki-sensor\episki-sensor.exe" set-deployment-key
 #   Start-Service episki-sensor
+#
+# With a deployment key saved (or set by Group Policy under
+# HKLM\SOFTWARE\Policies\episki\Sensor) the service enrolls itself.
 $ErrorActionPreference = 'Stop'
 
 $dest = Join-Path $env:ProgramFiles 'episki-sensor'
@@ -19,4 +24,5 @@ if (-not (Get-Service episki-sensor -ErrorAction SilentlyContinue)) {
   # Restart after 30s on failure, forever; reset the failure count daily.
   sc.exe failure episki-sensor reset= 86400 actions= restart/30000/restart/30000/restart/30000 | Out-Null
 }
-Write-Host "Installed. Enroll, then: Start-Service episki-sensor"
+Start-Service episki-sensor
+Write-Host "Installed and started. It enrolls itself once it has a deployment key (docs/deployment.md)."

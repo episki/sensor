@@ -8,10 +8,10 @@ the full reasoning; this file is the map and the maintainer checklist.
 
 | File | Trigger | What it does |
 |---|---|---|
-| `ci.yml` | push to `main`, PR | `test` on Linux, macOS and Windows (gofmt, `go vet`, staticcheck, `go test -race`), `build` for six GOOS/GOARCH targets, `goreleaser-check`, `actionlint` over every workflow |
+| `ci.yml` | push to `main`, PR | `test` on Linux, macOS and Windows (gofmt, `go vet`, staticcheck, `go test -race`), `build` for six GOOS/GOARCH targets, `bundled osquery` (fetch, verify and run the pinned osquery; build the unsigned macOS pkg), `windows msi` (build the x64 MSI and install / uninstall it on the runner), `goreleaser-check`, `actionlint` over every workflow |
 | `security.yml` | push to `main`, PR to `main`, weekly | `govulncheck` (reachable vulnerabilities in modules and the pinned toolchain's stdlib), `secret-scan` (gitleaks over the history behind `HEAD`, checksum-verified binary, `.gitleaks.toml`), `dependency-review` (PRs only) |
 | CodeQL (default setup) | GitHub-managed: push and PR to `main`, weekly | Code scanning for `go` and `actions`, configured in Settings → Code security. There is no workflow file: GitHub refuses an advanced `codeql.yml` while default setup is on |
-| `release.yml` | `v*` tag | GoReleaser draft release, signing and the macOS `.pkg` (unchanged by this port, except `cache: false`) |
+| `release.yml` | `v*` tag | GoReleaser draft release (binaries, deb/rpm, image), then `macos-pkg` (installer + uninstaller pkgs, signing and notarization when the secrets exist) and `windows-msi` (x64 + arm64 MSIs) in parallel, all signed and verified (a final release fails in `signing-preflight` without every signing secret; docs/packaging.md#signing), then `checksums`: stable-named copies and deployment files, and one `checksums.txt` for every asset |
 | `review-gate.yml` | `pull_request_target` | Commit statuses `copilot-review` and `guardrails-review`, pending until that AI reviewer has reviewed the PR. The Guardrails leg passes at once unless the repo variable `GUARDRAILS_REVIEW` is `on` |
 | `pr-handoff.yml` | `pull_request_target`, every 15 min | Labels a maintainer's ready same-repo PR `autopilot` and arms auto-merge (squash) with `AUTOPILOT_GH_TOKEN`; the sweep re-arms what GitHub disarmed |
 | `pr-autopilot.yml` | `ci` or `security` failing, `CodeQL` or `review-gate` completing, `autopilot` label, dispatch | Claude fixes CI failures, CodeQL alerts and AI review threads, pushes `[pr-autopilot]` commits (capped at 4 in a row), and resolves threads by the rulebook in `.claude/skills/steward/SKILL.md` |
@@ -57,6 +57,10 @@ but nothing is enforced and nothing merges itself.
 
 1. **Repository secrets** (Settings → Secrets and variables → Actions):
    - `ANTHROPIC_API_KEY` — the autopilot's model key.
+   - The release signing secrets listed in
+     [docs/packaging.md](../docs/packaging.md#signing) (Apple: same names
+     and values as `episki/desktop`; Windows: Azure Artifact Signing).
+     Without them a final `v*` tag fails at `signing-preflight`.
    - `AUTOPILOT_GH_TOKEN` — a fine-grained PAT, **this repository only**:
      Contents read/write, Pull requests read/write, Actions read, Metadata
      read. Do **not** grant Workflows, so the autopilot cannot push changes to
@@ -79,6 +83,8 @@ but nothing is enforced and nothing merges itself.
    - `test (ubuntu-latest)`, `test (macos-latest)`, `test (windows-latest)`
    - `build linux/amd64`, `build linux/arm64`, `build darwin/amd64`,
      `build darwin/arm64`, `build windows/amd64`, `build windows/arm64`
+   - `bundled osquery (ubuntu-latest)`, `bundled osquery (macos-latest)`,
+     `windows msi`
    - `goreleaser-check`, `actionlint`
    - `govulncheck`, `secret-scan`, `dependency-review`
    - a *Require code scanning results* rule for CodeQL (default setup posts

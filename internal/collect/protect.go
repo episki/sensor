@@ -13,6 +13,17 @@ type Protected struct {
 	roots []string // normalised, lower-cased
 }
 
+// ProtectedNames are file names never collected wherever they are, because
+// they can hold a deployment key outside the sensor's state directory: the
+// macOS managed preferences an MDM profile writes for the sensor (the system
+// file, per-user copies, and any alias), and the key file an administrator
+// puts next to the macOS installer. Matched case-insensitively against the
+// path and its resolved form.
+var ProtectedNames = []string{
+	"com.episki.sensor.plist",
+	"episki-sensor.json",
+}
+
 // Locator maps a native absolute path to the normalised spellings it has in
 // a filesystem's namespace: as given and with its symlinks resolved (none
 // when it is outside the filesystem). OSFS is one.
@@ -41,10 +52,19 @@ func NewProtected(fsys Locator, os string, natives ...string) Protected {
 }
 
 // Covers reports whether any of paths (normalised) is a protected location or
-// inside one. It ignores case, as deny matching does, and on macOS checks
+// inside one, or has one of ProtectedNames. It ignores case, as deny matching does, and on macOS checks
 // both spellings of /etc, /var and /tmp.
 func (p Protected) Covers(paths ...string) bool {
 	for _, path := range paths {
+		base := strings.ToLower(path)
+		if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+			base = base[i+1:]
+		}
+		for _, n := range ProtectedNames {
+			if base == n {
+				return true
+			}
+		}
 		for _, form := range spellings(strings.ToLower(path), p.os) {
 			for _, r := range p.roots {
 				if form == r || strings.HasPrefix(form, strings.TrimSuffix(r, "/")+"/") {
