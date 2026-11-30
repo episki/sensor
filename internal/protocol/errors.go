@@ -26,6 +26,12 @@ const (
 	// CodeUnsupportedEncoding: the server does not take this
 	// Content-Encoding (415).
 	CodeUnsupportedEncoding = "sensor_unsupported_encoding"
+
+	// Browser approval (POST /device/token, 400), as in RFC 8628.
+	CodeAuthorizationPending = "authorization_pending" // not approved yet
+	CodeSlowDown             = "slow_down"             // polled faster than the interval
+	CodeAccessDenied         = "access_denied"         // the person denied it
+	CodeExpiredToken         = "expired_token"         // expired, consumed or unknown
 )
 
 // APIError is a non-2xx answer from the server.

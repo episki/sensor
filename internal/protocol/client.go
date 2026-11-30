@@ -35,6 +35,11 @@ var (
 	tokenRE = regexp.MustCompile(`^ep[ed]_[A-Za-z0-9_-]{43}$`)
 )
 
+var (
+	deviceCodeRE = regexp.MustCompile(`^epc_[A-Za-z0-9_-]{43}$`)
+	userCodeRE   = regexp.MustCompile(`^[A-Z0-9]{4}-[A-Z0-9]{4}$`)
+)
+
 // IsSensorSecret reports whether s has the shape of a sensor secret.
 func IsSensorSecret(s string) bool { return secretRE.MatchString(s) }
 
@@ -128,6 +133,65 @@ func (c *Client) Enroll(ctx context.Context, req EnrollRequest) (*EnrollResponse
 		return nil, errors.New("server returned an enrollment response without a valid sensor id and secret")
 	}
 	return &out, nil
+}
+
+// DeviceStart begins a browser approval: the server returns a device code to
+// poll with and a user code for a person to approve at the verification URI.
+// The URIs must be on this client's origin, so the sensor never sends anyone
+// elsewhere.
+func (c *Client) DeviceStart(ctx context.Context, req DeviceStartRequest) (*DeviceStartResponse, error) {
+	var out DeviceStartResponse
+	if err := c.do(ctx, http.MethodPost, "/device/start", "", req, &out); err != nil {
+		return nil, err
+	}
+	if !deviceCodeRE.MatchString(out.DeviceCode) || !userCodeRE.MatchString(out.UserCode) {
+		return nil, errors.New("server returned a browser approval without a valid device code and user code")
+	}
+	for _, u := range []string{out.VerificationURI, out.VerificationURIComplete} {
+		if err := c.sameOrigin(u); err != nil {
+			return nil, fmt.Errorf("server returned a verification URI %w", err)
+		}
+	}
+	if out.ExpiresIn <= 0 || out.ExpiresIn > 3600 {
+		return nil, fmt.Errorf("server returned a browser approval lifetime of %d s", out.ExpiresIn)
+	}
+	if out.Interval < 1 {
+		out.Interval = 5
+	}
+	if out.Interval > 60 {
+		out.Interval = 60
+	}
+	return &out, nil
+}
+
+// DeviceToken polls a browser approval. Until it is approved the error is an
+// *APIError with data.code authorization_pending, slow_down, access_denied or
+// expired_token; once approved it returns the sensor's identity, exactly as
+// Enroll does.
+func (c *Client) DeviceToken(ctx context.Context, req DeviceTokenRequest) (*EnrollResponse, error) {
+	if !deviceCodeRE.MatchString(req.DeviceCode) {
+		return nil, errors.New("device code has the wrong shape")
+	}
+	var out EnrollResponse
+	if err := c.do(ctx, http.MethodPost, "/device/token", "", req, &out); err != nil {
+		return nil, err
+	}
+	if !IsSensorSecret(out.Secret) || out.SensorID == "" {
+		return nil, errors.New("server returned an approval without a valid sensor id and secret")
+	}
+	return &out, nil
+}
+
+// sameOrigin refuses a URL that is not on this client's origin.
+func (c *Client) sameOrigin(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return errors.New("that is not an absolute URL")
+	}
+	if u.User != nil || strings.ToLower(u.Scheme)+"://"+strings.ToLower(u.Host) != strings.ToLower(c.base) {
+		return errors.New("that is not on the enrolled server's origin")
+	}
+	return nil
 }
 
 // Config fetches what this sensor should run.

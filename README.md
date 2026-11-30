@@ -98,8 +98,15 @@ helm install episki-sensor ./packaging/helm/episki-sensor -n episki \
 
 ## Enroll
 
-A sensor with no credentials **enrolls itself** as soon as it finds a
-deployment key, so a package pushed with a key needs no further step. In
+**On your own device:** open the installer. When it finishes, episki opens in
+your browser; sign in, check it is your computer, and click **Approve**. The
+device is enrolled and listed as yours. Without a browser (a server, an SSH
+session), run `sudo episki-sensor activate`: it prints a link and a code to
+approve from any browser, and waits.
+
+**Across a fleet:** a sensor with no credentials **enrolls itself** as soon
+as it finds a deployment key, so a package pushed with a key needs no further
+step. In
 episki, open **Assets > Sensors > Deploy** and create a **deployment key**
 (`epd_…`: long-lived, revocable, for any number of devices). Then give it to
 the device in one of these ways (the first one found wins):

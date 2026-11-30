@@ -1,0 +1,159 @@
+package sensor
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/episki/sensor/internal/enrollsrc"
+	"github.com/episki/sensor/internal/fakecore"
+)
+
+// newPendingHost is an unenrolled host sensor whose service polls the pending
+// browser approval held in *pending (no deployment key unless key is set).
+func newPendingHost(t *testing.T) (*harness, *Sensor, **enrollsrc.Pending, *string) {
+	t.Helper()
+	h := newHarness(t)
+	_ = h.store.Delete()
+	var pending *enrollsrc.Pending
+	var key string
+	h.deps.SelfEnroll = &SelfEnrollment{
+		Resolve: func() (EnrollTarget, error) {
+			if key == "" {
+				return EnrollTarget{}, ErrNoEnrollmentKey
+			}
+			return EnrollTarget{Server: h.core.URL(), AllowInsecureLocalhost: true, Token: key, Source: "test"}, nil
+		},
+		LoadPending:   func() (*enrollsrc.Pending, error) { return pending, nil },
+		RemovePending: func() error { pending = nil; return nil },
+	}
+	return h, New(h.deps), &pending, &key
+}
+
+func start(t *testing.T, h *harness) *enrollsrc.Pending {
+	t.Helper()
+	p, err := StartActivation(context.Background(), ActivateOptions{Server: h.core.URL(), AllowInsecureLocalhost: true}, h.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestStartActivationSendsOnlyAPreview(t *testing.T) {
+	h, _, _, _ := newPendingHost(t)
+	p := start(t, h)
+	if !strings.HasPrefix(p.DeviceCode, "epc_") || p.UserCode == "" || !strings.HasPrefix(p.VerificationURIComplete, h.core.URL()+"/sensors/activate?code=") {
+		t.Fatalf("pending = %+v", p)
+	}
+	if want := h.now.Add(900 * time.Second); !p.ExpiresAt.Equal(want) {
+		t.Fatalf("expires %v, want %v", p.ExpiresAt, want)
+	}
+	host := h.core.DeviceStarts[0]["host"].(map[string]any)
+	if host["hostname"] == "" || host["os_family"] == "" {
+		t.Fatalf("preview = %+v", host)
+	}
+	for _, f := range []string{"hardware_uuid", "ip_addresses", "mac_addresses", "serial_number"} {
+		if _, ok := host[f]; ok {
+			t.Errorf("the preview carries %s", f)
+		}
+	}
+}
+
+func TestStartActivationRefusesWhenEnrolled(t *testing.T) {
+	h := newHarness(t)
+	if _, err := StartActivation(context.Background(), ActivateOptions{Server: h.core.URL(), AllowInsecureLocalhost: true}, h.deps); !errors.Is(err, ErrAlreadyEnrolled) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestServicePollsAPendingApprovalUntilApproved(t *testing.T) {
+	h, s, pending, _ := newPendingHost(t)
+	*pending = start(t, h)
+	ctx := context.Background()
+
+	if wait := s.Cycle(ctx); wait != 5*time.Second {
+		t.Fatalf("pending: wait = %v, want the server's interval", wait)
+	}
+	if s.state.LastError != "" {
+		t.Fatalf("waiting for a person is not an error: %q", s.state.LastError)
+	}
+	// Within the interval it does not poll again.
+	polls := h.core.DevicePolls
+	h.now = h.now.Add(2 * time.Second)
+	s.Cycle(ctx)
+	if h.core.DevicePolls != polls {
+		t.Fatal("polled before the interval was over")
+	}
+	// slow_down adds 5 s to every later wait.
+	h.core.SlowDownNext = true
+	h.now = h.now.Add(4 * time.Second)
+	if wait := s.Cycle(ctx); wait != 10*time.Second {
+		t.Fatalf("slow_down: wait = %v", wait)
+	}
+
+	if !h.core.SetDevice((*pending).UserCode, "approved") {
+		t.Fatal("unknown user code")
+	}
+	h.now = h.now.Add(11 * time.Second)
+	s.Cycle(ctx)
+	c, err := h.store.Load()
+	if err != nil {
+		t.Fatalf("not enrolled after approval: %v (%s)", err, s.state.LastError)
+	}
+	if *pending != nil {
+		t.Fatal("the finished approval was not removed")
+	}
+	enr := h.core.Enrolled()
+	if len(enr) != 2 || enr[1]["device_code"] == nil || enr[1]["host"].(map[string]any)["hardware_uuid"] == "" {
+		t.Fatalf("enrollments = %+v", enr)
+	}
+	h.now = h.now.Add(time.Minute)
+	s.Cycle(ctx)
+	if s.state.SensorID != c.SensorID || len(h.core.Snapshot()) == 0 {
+		t.Fatal("did not check in after approval")
+	}
+}
+
+func TestServiceForgetsADeniedOrExpiredApproval(t *testing.T) {
+	for _, status := range []string{"denied", "expired"} {
+		t.Run(status, func(t *testing.T) {
+			h, s, pending, _ := newPendingHost(t)
+			*pending = start(t, h)
+			h.core.SetDevice((*pending).UserCode, status)
+			s.Cycle(context.Background())
+			if *pending != nil {
+				t.Fatal("kept polling a dead approval")
+			}
+			if !strings.Contains(s.state.LastError, "episki-sensor activate") {
+				t.Fatalf("last error = %q", s.state.LastError)
+			}
+		})
+	}
+}
+
+func TestServiceStopsPollingAtExpiryWithoutAskingTheServer(t *testing.T) {
+	h, s, pending, _ := newPendingHost(t)
+	*pending = start(t, h)
+	h.now = h.now.Add(16 * time.Minute)
+	polls := h.core.DevicePolls
+	s.Cycle(context.Background())
+	if *pending != nil || h.core.DevicePolls != polls {
+		t.Fatalf("pending=%v polls=%d", *pending, h.core.DevicePolls-polls)
+	}
+}
+
+func TestADeploymentKeyWinsOverAPendingApproval(t *testing.T) {
+	h, s, pending, key := newPendingHost(t)
+	*pending = start(t, h)
+	*key = fakecore.NewDeploymentKey()
+	h.core.AddToken(*key, fakecore.Unlimited)
+	s.Cycle(context.Background())
+	if _, err := h.store.Load(); err != nil {
+		t.Fatalf("not enrolled with the key: %v", err)
+	}
+	if h.core.DevicePolls != 0 {
+		t.Fatal("polled the approval although a key was configured")
+	}
+}

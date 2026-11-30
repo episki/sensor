@@ -3,14 +3,17 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/episki/sensor/internal/config"
 	"github.com/episki/sensor/internal/creds"
+	"github.com/episki/sensor/internal/enrollsrc"
 	"github.com/episki/sensor/internal/fakecore"
 	"github.com/episki/sensor/internal/sensor"
 	"github.com/episki/sensor/internal/version"
@@ -250,5 +253,104 @@ func TestSetDeploymentKeyFeedsSelfEnrollment(t *testing.T) {
 	}
 	if _, err := resolve(); !errors.Is(err, sensor.ErrNoEnrollmentKey) {
 		t.Fatal("uninstall-credentials left the key, so the service would re-enroll")
+	}
+}
+
+func TestActivateBeginLeavesItToTheService(t *testing.T) {
+	core := fakecore.New(fakecore.NewToken())
+	defer core.Close()
+	te := newEnv(t)
+	if code := Main([]string{"activate", "--begin", "--if-needed", "--server", core.URL(), "--insecure-localhost"}, te.Env); code != 0 {
+		t.Fatalf("activate --begin = %d: %s", code, te.err.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(te.out.Bytes(), &out); err != nil || out["needed"] != true || out["user_code"] == "" {
+		t.Fatalf("output %q: %v", te.out.String(), err)
+	}
+	if strings.Contains(te.out.String(), "epc_") {
+		t.Fatal("the device code was printed")
+	}
+	cfg, _ := config.Load("", te.Getenv)
+	p, err := enrollsrc.LoadPending(cfg.StateDir)
+	if err != nil || p == nil || p.UserCode != out["user_code"] {
+		t.Fatalf("pending = %+v, %v", p, err)
+	}
+
+	te.out.Reset()
+	if code := Main([]string{"status"}, te.Env); code != 0 || !strings.Contains(te.out.String(), "waiting for code "+p.UserCode) {
+		t.Fatalf("status = %d: %s", code, te.out.String())
+	}
+
+	// The service's self-enrollment polls it: approve, then one cycle.
+	core.SetDevice(p.UserCode, "approved")
+	d := deps(te.Env, cfg, nil)
+	d.SelfEnroll = hostEnrollment(cfg, te.Env)
+	sensor.New(d).Cycle(context.Background())
+	if _, err := te.store.Load(); err != nil {
+		t.Fatalf("the service did not enroll from the approval: %v", err)
+	}
+	if p, _ := enrollsrc.LoadPending(cfg.StateDir); p != nil {
+		t.Fatal("the finished approval was left behind")
+	}
+
+	// Enrolled now: --if-needed does nothing.
+	te.out.Reset()
+	if code := Main([]string{"activate", "--begin", "--if-needed", "--server", core.URL(), "--insecure-localhost"}, te.Env); code != 0 || !strings.Contains(te.out.String(), `"needed": false`) {
+		t.Fatalf("enrolled: %d %s", code, te.out.String())
+	}
+	if len(core.DeviceStarts) != 1 {
+		t.Fatal("started an approval for an enrolled sensor")
+	}
+}
+
+func TestActivateIfNeededDefersToADeploymentKey(t *testing.T) {
+	te := newEnv(t)
+	te.vars[config.EnvEnrollToken] = "epd_" + strings.Repeat("K", 43)
+	if code := Main([]string{"activate", "--begin", "--if-needed"}, te.Env); code != 0 || !strings.Contains(te.out.String(), "deployment key") {
+		t.Fatalf("%d: %s %s", code, te.out.String(), te.err.String())
+	}
+}
+
+func TestActivateInteractiveWaitsForApproval(t *testing.T) {
+	core := fakecore.New(fakecore.NewToken())
+	defer core.Close()
+	core.SetDeviceInterval(1)
+	te := newEnv(t)
+	go func() {
+		for i := 0; i < 50; i++ {
+			time.Sleep(50 * time.Millisecond)
+			if codes := core.UserCodes(); len(codes) == 1 {
+				core.SetDevice(codes[0], "approved")
+				return
+			}
+		}
+	}()
+	if code := Main([]string{"activate", "--server", core.URL(), "--insecure-localhost"}, te.Env); code != 0 {
+		t.Fatalf("activate = %d: %s", code, te.err.String())
+	}
+	if !strings.Contains(te.out.String(), "/sensors/activate?code=") || !strings.Contains(te.out.String(), "Approved") {
+		t.Fatalf("output: %s", te.out.String())
+	}
+	if _, err := te.store.Load(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestActivateDenied(t *testing.T) {
+	core := fakecore.New(fakecore.NewToken())
+	defer core.Close()
+	core.SetDeviceInterval(1)
+	te := newEnv(t)
+	go func() {
+		for i := 0; i < 50; i++ {
+			time.Sleep(50 * time.Millisecond)
+			if codes := core.UserCodes(); len(codes) == 1 {
+				core.SetDevice(codes[0], "denied")
+				return
+			}
+		}
+	}()
+	if code := Main([]string{"activate", "--server", core.URL(), "--insecure-localhost"}, te.Env); code != 1 || !strings.Contains(te.err.String(), "denied") {
+		t.Fatalf("activate = %d: %s", code, te.err.String())
 	}
 }

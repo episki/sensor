@@ -147,6 +147,11 @@ type Sensor struct {
 	// nextEnrollTry holds off self-enrollment after a refused key
 	// (selfenroll.go).
 	nextEnrollTry time.Time
+	// A pending browser approval being polled (activation.go).
+	nextActivationPoll time.Time
+	activationSlowdown time.Duration
+	activationHost     *protocol.HostFacts
+	activationOsquery  *string
 }
 
 // New builds a sensor.
