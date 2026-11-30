@@ -101,7 +101,8 @@
                  Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; set-deployment-key --key &quot;[DEPLOYMENT_KEY]&quot;" />
     <SetProperty Id="SaveDeploymentKey" Action="SetSaveDeploymentKeyWithServer" Sequence="execute" Before="SaveDeploymentKey" Condition="DEPLOYMENT_KEY AND SERVER"
                  Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; set-deployment-key --key &quot;[DEPLOYMENT_KEY]&quot; --server &quot;[SERVER]&quot;" />
-    <CustomAction Id="SaveDeploymentKey" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+    <!-- WixSilentExec, not WixQuietExec: the latter logs the command line (the key). -->
+    <CustomAction Id="SaveDeploymentKey" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixSilentExec"
                   Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
 
     <Feature Id="Main" Title="episki sensor" Level="1" AllowAbsent="no">
@@ -119,8 +120,12 @@
     <CustomAction Id="BeginApproval" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
 
-    <!-- Run as the user from the Finish page: open the approval URL. -->
-    <SetProperty Id="OpenApproval" Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; activate --open-url"
+    <!--
+      Run as the user from the Finish page: open the approval URL. An
+      immediate WixQuietExec reads its command from WixQuietExecCmdLine, not
+      from a property named after the action.
+    -->
+    <SetProperty Id="WixQuietExecCmdLine" Value="&quot;[INSTALLFOLDER]episki-sensor.exe&quot; activate --open-url"
                  After="CostFinalize" Sequence="ui" />
     <CustomAction Id="OpenApproval" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
                   Execute="immediate" Return="ignore" />
