@@ -64,7 +64,7 @@ func (s *Sensor) runDocker(ctx context.Context, now time.Time) {
 		return
 	}
 	before := s.d.DockerRunning()
-	rows, err := s.d.Runner.Run(ctx, cq.Query)
+	rows, err := s.runQuery(ctx, *cq)
 	cqs.LastRun = now
 	if err != nil {
 		cqs.Error = err.Error()
@@ -77,7 +77,7 @@ func (s *Sensor) runDocker(ctx context.Context, now time.Time) {
 	var ports []osquery.Row
 	if pq != nil {
 		if pqs, ok := s.runnable(*pq); ok {
-			prows, perr := s.d.Runner.Run(ctx, pq.Query)
+			prows, perr := s.runQuery(ctx, *pq)
 			pqs.LastRun = now
 			if perr != nil {
 				pqs.Error = perr.Error()

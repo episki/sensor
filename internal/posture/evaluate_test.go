@@ -252,7 +252,13 @@ func TestScreenLockReportsTheTimeoutOrAnError(t *testing.T) {
 		{"mdm: no password", in([]osquery.Row{ss("askForPassword", "0"), ss("idleTime", "600")}, nil, nil, nil), Fail, nil},
 		{"mdm: no idle time and nothing else readable", in([]osquery.Row{ss("askForPassword", "1")}, nil, nil, nil), Error, nil},
 		{"mdm: no idle time, display sleep bounds it", in([]osquery.Row{ss("askForPassword", "1"), ss("askForPasswordDelay", "5")}, nil, nil, display("2", "10")), Pass, 605},
-		{"mdm wins over the user's idle time", in([]osquery.Row{ss("askForPassword", "1"), ss("idleTime", "120")}, lock("1", "300"), []osquery.Row{idle("current", "1200")}, nil), Pass, 120},
+		// Field by field: the MDM idle time, the user's grace period when the
+		// profile sets no delay.
+		{"mdm idle time wins, user grace when mdm sets no delay", in([]osquery.Row{ss("askForPassword", "1"), ss("idleTime", "120")}, lock("1", "300"), []osquery.Row{idle("current", "1200")}, nil), Pass, 420},
+		{"mdm sets no delay and nobody logged in: grace unknown", in([]osquery.Row{ss("askForPassword", "1"), ss("idleTime", "600")}, nil, nil, nil), Error, nil},
+		{"mdm idle time without askForPassword still applies", in([]osquery.Row{ss("idleTime", "120")}, lock("1", "0"), []osquery.Row{idle("current", "1200")}, display("30", "30")), Pass, 120},
+		{"mdm delay without askForPassword still applies", in([]osquery.Row{ss("askForPasswordDelay", "5")}, lock("1", "300"), []osquery.Row{idle("current", "60")}, nil), Pass, 65},
+		{"user's password setting off, mdm sets only idle time", in([]osquery.Row{ss("idleTime", "120")}, lock("0", "0"), nil, nil), Fail, nil},
 		// The Mac this was found on: screen saver at 5 min, display 2 min on
 		// battery / 10 on AC, 5 min grace. Worst power source: 5 + 5 min.
 		{"user: screen saver first, worst power source", in(nil, lock("1", "300"), []osquery.Row{idle("current", "300")}, display("2", "10")), Pass, 600},
@@ -285,6 +291,42 @@ func TestScreenLockReportsTheTimeoutOrAnError(t *testing.T) {
 	}
 	if r := one(t, Windows, "screen_lock", Inputs{}); r.Status != NA {
 		t.Fatalf("windows: %+v", r)
+	}
+}
+
+// A core whose pack predates screensaver_idle and display_sleep must still
+// let an MDM profile decide, and a failed trigger query is an unknown
+// trigger, not a failed check. screenlock and managed_policies stay required.
+func TestScreenLockTriggerQueriesAreOptional(t *testing.T) {
+	ss := func(name, value string) osquery.Row {
+		return osquery.Row{"domain": "com.apple.screensaver", "name": name, "value": value}
+	}
+	fullMDM := ran(ss("askForPassword", "1"), ss("askForPasswordDelay", "5"), ss("idleTime", "600"))
+
+	oldCore := Inputs{"managed_policies": fullMDM, "screenlock": ran()}
+	if r := one(t, Darwin, "screen_lock", oldCore); r.Status != Pass || r.Observed["timeout_seconds"] != 605 {
+		t.Fatalf("old core, full MDM profile: %+v", r)
+	}
+	if r := one(t, Darwin, "screen_lock", Inputs{"managed_policies": ran(), "screenlock": ran()}); r.Status != Error {
+		t.Fatalf("old core, no MDM: %+v", r)
+	}
+
+	failedDisplay := Inputs{
+		"managed_policies": ran(),
+		"screenlock":       ran(osquery.Row{"enabled": "1", "grace_period": "60"}),
+		"screensaver_idle": ran(osquery.Row{"key": "idleTime", "value": "300", "host": "current"}),
+		"display_sleep":    {Err: "osqueryi timed out"},
+	}
+	if r := one(t, Darwin, "screen_lock", failedDisplay); r.Status != Pass || r.Observed["timeout_seconds"] != 360 {
+		t.Fatalf("failed display_sleep, idle time bounds it: %+v", r)
+	}
+
+	for _, required := range []string{"managed_policies", "screenlock"} {
+		in := Inputs{"managed_policies": fullMDM, "screenlock": ran()}
+		delete(in, required)
+		if r := one(t, Darwin, "screen_lock", in); r.Status != Error {
+			t.Fatalf("without %s: %+v", required, r)
+		}
 	}
 }
 
