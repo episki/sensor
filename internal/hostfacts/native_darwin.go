@@ -50,3 +50,6 @@ func plistStrings(b []byte) map[string]string {
 		}
 	}
 }
+
+// nativePatchLevel: macOS's patch level is its product version (os_version).
+func nativePatchLevel(*Native) {}

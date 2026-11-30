@@ -16,6 +16,7 @@ Today it is `episki-baseline`:
 | programs | `SELECT * FROM programs;` | 6 h | windows | installed programs |
 | deb_packages | `SELECT * FROM deb_packages;` | 6 h | linux | installed packages |
 | rpm_packages | `SELECT * FROM rpm_packages;` | 6 h | linux | installed packages |
+| kernel_info | `SELECT version FROM kernel_info;` | 1 h | linux | running kernel (a newer installed kernel means a pending reboot) |
 | disk_encryption, disk_encryption_linux | `SELECT * FROM disk_encryption;` | 1 h | darwin; linux | FileVault / LUKS (posture) |
 | mounts_linux | `SELECT * FROM mounts;` | 1 h | linux | which device holds `/` (posture) |
 | mounts_darwin | `SELECT * FROM mounts;` | 1 h | darwin | which volume is mounted at `/System/Volumes/Data` (posture) |

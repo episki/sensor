@@ -14,6 +14,7 @@ func CollectNative() Native {
 	n.Hostname, _ = os.Hostname()
 	n.HardwareUUID = nativeHardwareUUID()
 	n.OSName, n.OSVersion, n.OSBuild = nativeOS()
+	nativePatchLevel(&n)
 	if ifaces, err := net.Interfaces(); err == nil {
 		for _, ifc := range ifaces {
 			if ifc.Flags&net.FlagLoopback != 0 {

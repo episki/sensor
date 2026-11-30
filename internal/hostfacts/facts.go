@@ -31,6 +31,7 @@ const (
 	QPrograms           = "programs"
 	QDebPackages        = "deb_packages"
 	QRPMPackages        = "rpm_packages"
+	QKernelInfo         = "kernel_info"
 )
 
 // SoftwareQueries are the queries whose rows become `software`.
@@ -53,8 +54,15 @@ type Native struct {
 	OSName       string
 	OSVersion    string
 	OSBuild      string
-	MACs         []string
-	IPs          []string
+	// Patch-level facts (native_*.go): Windows UBR, edition and installation
+	// type; the Linux distribution id and running kernel.
+	OSRevision         string
+	OSEdition          string
+	OSInstallationType string
+	OSPlatform         string
+	KernelVersion      string
+	MACs               []string
+	IPs                []string
 }
 
 // OSFamily maps GOOS to the server's os_family.
@@ -142,6 +150,15 @@ func Facts(res Results, nat Native, storedUUID string) protocol.HostFacts {
 		OSName:       opt(firstNonEmpty(ov["name"], nat.OSName), protocol.MaxOSField),
 		OSVersion:    opt(firstNonEmpty(ov["version"], nat.OSVersion), protocol.MaxOSField),
 		OSBuild:      opt(firstNonEmpty(ov["build"], nat.OSBuild), protocol.MaxOSField),
+		// osquery's os_version.revision is Windows' UBR (registry, like the
+		// native read). Edition and installation type are only native.
+		OSRevision:         opt(firstNonEmpty(ov["revision"], nat.OSRevision), protocol.MaxOSField),
+		OSEdition:          opt(nat.OSEdition, protocol.MaxOSField),
+		OSInstallationType: opt(nat.OSInstallationType, protocol.MaxOSField),
+		KernelVersion:      opt(firstNonEmpty(first(res[QKernelInfo])["version"], nat.KernelVersion), protocol.MaxOSField),
+	}
+	if family == protocol.OSLinux {
+		h.OSPlatform = opt(firstNonEmpty(ov["platform"], nat.OSPlatform), protocol.MaxOSField)
 	}
 	if serial := si["hardware_serial"]; serial != "" && !placeholderSerial(serial) {
 		h.SerialNumber = opt(serial, protocol.MaxSerial)
@@ -260,10 +277,11 @@ var emailRE = regexp.MustCompile(`\s*<[^>]*>`)
 // the list and whether it was truncated to the server's cap.
 func Software(res Results) ([]protocol.SoftwareItem, bool) {
 	out := []protocol.SoftwareItem{}
-	add := func(name, ver, pub string, installed *string) {
+	// add appends an item and returns it (nil when the row has no name).
+	add := func(name, ver, pub string, installed *string) *protocol.SoftwareItem {
 		n := truncate(name, protocol.MaxSoftwareName)
 		if n == "" {
-			return
+			return nil
 		}
 		out = append(out, protocol.SoftwareItem{
 			Name:        n,
@@ -271,6 +289,7 @@ func Software(res Results) ([]protocol.SoftwareItem, bool) {
 			Publisher:   opt(pub, protocol.MaxPublisher),
 			InstalledAt: installed,
 		})
+		return &out[len(out)-1]
 	}
 	for _, r := range res[QApps] {
 		add(firstNonEmpty(r["name"], r["display_name"], r["bundle_name"]), firstNonEmpty(r["bundle_short_version"], r["bundle_version"]), "", nil)
@@ -282,14 +301,33 @@ func Software(res Results) ([]protocol.SoftwareItem, bool) {
 		if st := r["status"]; st != "" && !strings.Contains(st, " installed") {
 			continue
 		}
-		add(r["name"], r["version"], emailRE.ReplaceAllString(r["maintainer"], ""), nil)
+		last := add(r["name"], r["version"], emailRE.ReplaceAllString(r["maintainer"], ""), nil)
+		src, srcVer := debSource(r["source"])
+		if last != nil {
+			if src != "" && src != r["name"] {
+				last.Source = opt(src, protocol.MaxSoftwareName)
+			}
+			if srcVer != "" && srcVer != r["version"] {
+				last.SourceVersion = opt(srcVer, protocol.MaxSoftwareVer)
+			}
+			last.Arch = opt(r["arch"], protocol.MaxOSField)
+		}
 	}
 	for _, r := range res[QRPMPackages] {
 		ver := r["version"]
 		if rel := r["release"]; rel != "" && ver != "" {
 			ver += "-" + rel
 		}
-		add(r["name"], ver, r["vendor"], epoch(r["install_time"]))
+		last := add(r["name"], ver, r["vendor"], epoch(r["install_time"]))
+		if last != nil {
+			if src := rpmSourceName(r["source"]); src != "" && src != r["name"] {
+				last.Source = opt(src, protocol.MaxSoftwareName)
+			}
+			if e := strings.TrimSpace(r["epoch"]); e != "" && e != "0" && e != "(none)" {
+				last.Epoch = opt(e, protocol.MaxOSField)
+			}
+			last.Arch = opt(r["arch"], protocol.MaxOSField)
+		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	truncated := false
@@ -319,4 +357,42 @@ func epoch(s string) *string {
 	}
 	v := time.Unix(n, 0).UTC().Format(time.RFC3339)
 	return &v
+}
+
+// debSource splits dpkg's Source field: empty when the source package has
+// the binary's name, "src" when only the name differs, "src (version)" when
+// the version differs too (a binNMU).
+func debSource(s string) (name, version string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	name, rest, ok := strings.Cut(s, " (")
+	if ok {
+		version = strings.TrimSuffix(strings.TrimSpace(rest), ")")
+	}
+	return strings.TrimSpace(name), version
+}
+
+// rpmSourceName takes the source package's name from rpm's SOURCERPM
+// ("openssl-3.0.7-24.el9.src.rpm" → "openssl"): drop ".src.rpm" (or
+// ".nosrc.rpm"), then the last two dash-separated fields (version, release).
+func rpmSourceName(srpm string) string {
+	s := strings.TrimSpace(srpm)
+	switch {
+	case strings.HasSuffix(s, ".src.rpm"):
+		s = strings.TrimSuffix(s, ".src.rpm")
+	case strings.HasSuffix(s, ".nosrc.rpm"):
+		s = strings.TrimSuffix(s, ".nosrc.rpm")
+	default:
+		return ""
+	}
+	for i := 0; i < 2; i++ {
+		j := strings.LastIndexByte(s, '-')
+		if j <= 0 {
+			return ""
+		}
+		s = s[:j]
+	}
+	return s
 }

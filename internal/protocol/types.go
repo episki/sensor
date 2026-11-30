@@ -90,13 +90,27 @@ const (
 
 // HostFacts is `host` in enroll and check-in bodies.
 type HostFacts struct {
-	Hostname       string   `json:"hostname"`
-	HardwareUUID   string   `json:"hardware_uuid"`
-	SerialNumber   *string  `json:"serial_number,omitempty"`
-	OSFamily       *string  `json:"os_family,omitempty"`
-	OSName         *string  `json:"os_name,omitempty"`
-	OSVersion      *string  `json:"os_version,omitempty"`
-	OSBuild        *string  `json:"os_build,omitempty"`
+	Hostname     string  `json:"hostname"`
+	HardwareUUID string  `json:"hardware_uuid"`
+	SerialNumber *string `json:"serial_number,omitempty"`
+	OSFamily     *string `json:"os_family,omitempty"`
+	OSName       *string `json:"os_name,omitempty"`
+	OSVersion    *string `json:"os_version,omitempty"`
+	OSBuild      *string `json:"os_build,omitempty"`
+	// OSRevision is Windows' update build revision (UBR): the cumulative
+	// update installed, so CurrentBuild.UBR is the full OS build (26100.9974).
+	OSRevision *string `json:"os_revision,omitempty"`
+	// OSEdition is Windows' EditionID (Professional, Enterprise, ServerStandard…).
+	OSEdition *string `json:"os_edition,omitempty"`
+	// OSInstallationType is Windows' InstallationType (Client, Server, Server
+	// Core): Windows 11 24H2 and Server 2025 share build 26100 but not updates.
+	OSInstallationType *string `json:"os_installation_type,omitempty"`
+	// OSPlatform is the distribution id on Linux (os-release ID: ubuntu,
+	// debian, rocky…), osquery's os_version.platform.
+	OSPlatform *string `json:"os_platform,omitempty"`
+	// KernelVersion is the running kernel (Linux: kernel_info.version), so the
+	// server can tell a newer installed kernel waits for a reboot.
+	KernelVersion  *string  `json:"kernel_version,omitempty"`
 	HardwareType   *string  `json:"hardware_type,omitempty"`
 	HardwareVendor *string  `json:"hardware_vendor,omitempty"`
 	HardwareModel  *string  `json:"hardware_model,omitempty"`
@@ -202,6 +216,15 @@ type SoftwareItem struct {
 	Version     *string `json:"version,omitempty"`
 	Publisher   *string `json:"publisher,omitempty"`
 	InstalledAt *string `json:"installed_at,omitempty"` // RFC 3339
+	// Linux packages only, for matching security advisories, which are keyed
+	// by source package: Source is the source package (deb Source, or the
+	// SRPM's name) when it differs from Name; SourceVersion is the source's
+	// version when it differs from Version (a binNMU); Epoch is an RPM epoch
+	// (a deb version already carries its epoch); Arch is the architecture.
+	Source        *string `json:"source,omitempty"`
+	SourceVersion *string `json:"source_version,omitempty"`
+	Epoch         *string `json:"epoch,omitempty"`
+	Arch          *string `json:"arch,omitempty"`
 }
 
 // ContainerPort is one port a Docker container publishes.
