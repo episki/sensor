@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Group Policy template for the episki sensor. Copy episki.admx to
+  %SystemRoot%\PolicyDefinitions (or the domain's Central Store,
+  \\<domain>\SYSVOL\<domain>\Policies\PolicyDefinitions) and
+  en-US\episki.adml to its en-US folder. The policies appear under
+  Computer Configuration > Administrative Templates > episki > Sensor and write
+  HKLM\SOFTWARE\Policies\episki\Sensor, which the sensor reads first.
+-->
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   revision="1.0" schemaVersion="1.0"
+                   xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="episki" namespace="episki.Policies.Sensor" />
+    <using prefix="windows" namespace="Microsoft.Policies.Windows" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_EpiskiSensor" displayName="$(string.SUPPORTED_EpiskiSensor)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="episki" displayName="$(string.Cat_episki)" />
+    <category name="Sensor" displayName="$(string.Cat_Sensor)">
+      <parentCategory ref="episki" />
+    </category>
+  </categories>
+  <policies>
+    <policy name="DeploymentKey" class="Machine"
+            displayName="$(string.DeploymentKey)" explainText="$(string.DeploymentKey_Help)"
+            presentation="$(presentation.DeploymentKey)"
+            key="SOFTWARE\Policies\episki\Sensor">
+      <parentCategory ref="Sensor" />
+      <supportedOn ref="SUPPORTED_EpiskiSensor" />
+      <elements>
+        <text id="DeploymentKey_Value" valueName="DeploymentKey" maxLength="128" required="true" />
+      </elements>
+    </policy>
+    <policy name="Server" class="Machine"
+            displayName="$(string.Server)" explainText="$(string.Server_Help)"
+            presentation="$(presentation.Server)"
+            key="SOFTWARE\Policies\episki\Sensor">
+      <parentCategory ref="Sensor" />
+      <supportedOn ref="SUPPORTED_EpiskiSensor" />
+      <elements>
+        <text id="Server_Value" valueName="Server" maxLength="512" required="true" />
+      </elements>
+    </policy>
+  </policies>
+</policyDefinitions>

@@ -3,14 +3,18 @@
 | Platform | Artifact | Status |
 |---|---|---|
 | macOS (Intel + Apple silicon) | universal binary (GoReleaser) | done |
-| macOS | `.pkg` installing `/opt/episki-sensor/bin/episki-sensor`, the bundled `osquery.app` + `/Library/LaunchDaemons/com.episki.sensor.plist` (`packaging/macos/build-pkg.sh`) | done, unsigned unless `APPLE_INSTALLER_*` secrets are set |
+| macOS | distribution `.pkg` (productbuild; one hidden component, startup disk only, Intel + Apple silicon, macOS 12+) installing `/opt/episki-sensor/bin/episki-sensor`, the bundled `osquery.app` + `/Library/LaunchDaemons/com.episki.sensor.plist` (`packaging/macos/build-pkg.sh`) | done, unsigned unless `APPLE_INSTALLER_*` secrets are set |
+| macOS | payload-free uninstall `.pkg` for MDM uninstall policies (`packaging/macos/build-uninstall-pkg.sh`) | done, signed like the installer |
 | macOS | configuration profile template carrying the deployment key (`packaging/macos/episki-sensor.mobileconfig`; [deployment.md](deployment.md)) | done |
 | macOS | binary signing + notarization (GoReleaser `notarize.macos`, quill) | wired, gated on `APPLE_SIGN_P12*` / `APPLE_NOTARY_*` |
-| macOS | `.pkg` notarization + stapling (`xcrun notarytool`) | wired, gated on secrets |
+| macOS | `.pkg` notarization + stapling (`xcrun notarytool`), both packages | wired, gated on secrets |
 | Windows amd64/arm64 | `.exe` + bundled `osqueryi.exe` in a zip; runs as a Windows service (SCM protocol implemented) | done, unsigned |
-| Windows | `sc.exe` install script (`packaging/windows/install-service.ps1`) | done |
-| Windows | MSI (`packaging/windows/episki-sensor.wxs`, WiX v4) | **TODO**: skeleton only, not built in CI |
-| Windows | Authenticode signing | **TODO** (EAOS-321); a gated placeholder step exists |
+| Windows x64/arm64 | MSI (`packaging/windows/episki-sensor.wxs`, WiX 6.0.2 pinned in `build-msi.sh`): service, bundled osquery, `DEPLOYMENT_KEY` / `SERVER` / `NO_BROWSER` / `PURGE` properties, "Connect to episki" page for interactive installs. Built by release.yml's `windows-msi` job; CI's `windows msi` job builds it and does a real silent install / uninstall on the runner | done, unsigned |
+| Windows | Group Policy template (`packaging/windows/admx/`, release asset `episki-sensor-admx.zip`) | done |
+| Windows | `sc.exe` install script (`packaging/windows/install-service.ps1`), the no-MSI fallback | done |
+| Windows | Authenticode signing (exes and MSIs) with Azure Artifact Signing | **TODO** (EAOS-321): gated placeholder steps in `windows-msi`, off unless `vars.WINDOWS_SIGNING_ENABLED` |
+| all | `install.sh` (macOS, Linux) and `install.ps1` (Windows): download, verify against `checksums.txt`, install, save the deployment key | done |
+| all | stable asset names (`releases/latest/download/<name>`, listed in [deployment.md](deployment.md#downloads)) and one `checksums.txt` covering every asset, written by release.yml's `checksums` job | done |
 | Linux amd64/arm64 | binaries, `.deb`, `.rpm` (nfpm) with the bundled osquery and a hardened systemd unit | done |
 | Docker | `ghcr.io/episki/sensor` multi-arch, distroless/static, non-root | done; `run` reports the container's own facts (no osqueryi in the image) |
 | Kubernetes | Helm chart `packaging/helm/episki-sensor` running the image as `episki-sensor k8s` (one per cluster) | done in-repo; not yet published to a chart repository. `go test ./packaging/helm/` checks the ClusterRole and renders the templates; run `helm lint` before a chart release |
