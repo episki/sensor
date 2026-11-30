@@ -7,15 +7,86 @@ on:
 permissions:
   contents: read
 
+# Signing. A final release (a tag without "-", e.g. v1.4.0) must be signed on
+# every platform: signing-preflight fails the run before anything is built if
+# a credential is missing. A prerelease tag (v1.4.0-rc.1) signs what it has
+# credentials for and ships the rest unsigned, for testing.
+#
+# Repository (or organization) secrets, named as in episki/desktop so the
+# same values serve both:
+#   MAC_CSC_LINK, MAC_CSC_KEY_PASSWORD        Developer ID Application .p12 (base64) + password: the binary
+#   MAC_INSTALLER_CSC_LINK, MAC_INSTALLER_CSC_KEY_PASSWORD
+#                                             Developer ID Installer .p12 (base64) + password: the .pkg files
+#   APPLE_API_KEY_P8, APPLE_API_KEY_ID, APPLE_API_ISSUER
+#                                             App Store Connect API key (Developer role): notarization
+#   AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_SIGNING_ENDPOINT,
+#   AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE
+#                                             Azure Artifact Signing: the Windows exe and MSIs
+# Every signature is verified (codesign / spctl / stapler, Authenticode)
+# before anything is uploaded.
+env:
+  # episki LLC's Apple team; a binary or package signed by anyone else fails.
+  APPLE_TEAM_ID: 652X3X3JGK
+
 jobs:
+  signing-preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      # Each step signs when it has the credentials it needs: the binary
+      # (Developer ID Application + notary key; quill signs and notarizes
+      # together), the packages (Developer ID Installer), their notarization
+      # (Installer + notary key).
+      mac_binary: ${{ steps.check.outputs.mac_binary }}
+      mac_pkg_sign: ${{ steps.check.outputs.mac_pkg_sign }}
+      mac_pkg_notarize: ${{ steps.check.outputs.mac_pkg_notarize }}
+      windows: ${{ steps.check.outputs.windows }}
+    steps:
+      - id: check
+        env:
+          TAG: ${{ github.ref_name }}
+          HAS_MAC_APP: ${{ secrets.MAC_CSC_LINK != '' && secrets.MAC_CSC_KEY_PASSWORD != '' }}
+          HAS_MAC_INSTALLER: ${{ secrets.MAC_INSTALLER_CSC_LINK != '' && secrets.MAC_INSTALLER_CSC_KEY_PASSWORD != '' }}
+          HAS_NOTARY: ${{ secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER != '' }}
+          HAS_AZURE: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_CLIENT_SECRET != '' && secrets.AZURE_SIGNING_ENDPOINT != '' && secrets.AZURE_SIGNING_ACCOUNT != '' && secrets.AZURE_SIGNING_PROFILE != '' }}
+        run: |
+          set -euo pipefail
+          final=true
+          case "$TAG" in *-*) final=false ;; esac
+          mac_binary=false mac_pkg_sign=false mac_pkg_notarize=false
+          if [ "$HAS_MAC_APP" = true ] && [ "$HAS_NOTARY" = true ]; then mac_binary=true; fi
+          if [ "$HAS_MAC_INSTALLER" = true ]; then mac_pkg_sign=true; fi
+          if [ "$HAS_MAC_INSTALLER" = true ] && [ "$HAS_NOTARY" = true ]; then mac_pkg_notarize=true; fi
+          windows="$HAS_AZURE"
+          missing=""
+          [ "$HAS_MAC_APP" = true ] || missing="$missing MAC_CSC_LINK/MAC_CSC_KEY_PASSWORD"
+          [ "$HAS_MAC_INSTALLER" = true ] || missing="$missing MAC_INSTALLER_CSC_LINK/MAC_INSTALLER_CSC_KEY_PASSWORD"
+          [ "$HAS_NOTARY" = true ] || missing="$missing APPLE_API_KEY_P8/APPLE_API_KEY_ID/APPLE_API_ISSUER"
+          [ "$HAS_AZURE" = true ] || missing="$missing AZURE_*"
+          if [ -n "$missing" ]; then
+            if [ "$final" = true ]; then
+              echo "::error::$TAG is a final release and must be signed; missing secrets:$missing"
+              exit 1
+            fi
+            echo "::warning::prerelease $TAG: unsigned where secrets are missing:$missing"
+          fi
+          {
+            echo "mac_binary=$mac_binary"
+            echo "mac_pkg_sign=$mac_pkg_sign"
+            echo "mac_pkg_notarize=$mac_pkg_notarize"
+          } >> "$GITHUB_OUTPUT"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+
   goreleaser:
     # Linux runner: GoReleaser cross-compiles every target (CGO off), signs
     # and notarizes the macOS binary with quill when APPLE_* secrets exist,
     # builds deb/rpm and the image, and creates a DRAFT release.
+    needs: signing-preflight
     runs-on: ubuntu-latest
     permissions:
       contents: write   # draft GitHub release
       packages: write   # ghcr.io image
+    env:
+      MAC_BINARY: ${{ needs.signing-preflight.outputs.mac_binary }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,6 +107,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # GoReleaser signs and notarizes the macOS binary with quill only when
+      # APPLE_SIGN_P12 is set (.goreleaser.yaml notarize.macos.enabled).
+      - name: notary key file
+        if: ${{ env.MAC_BINARY == 'true' }}
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          umask 077
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          echo "APPLE_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
@@ -43,12 +124,13 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Unset secrets are empty, and notarize.macos.enabled is false then.
-          APPLE_SIGN_P12: ${{ secrets.APPLE_SIGN_P12 }}
-          APPLE_SIGN_P12_PASSWORD: ${{ secrets.APPLE_SIGN_P12_PASSWORD }}
-          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_SIGN_P12: ${{ env.MAC_BINARY == 'true' && secrets.MAC_CSC_LINK || '' }}
+          APPLE_SIGN_P12_PASSWORD: ${{ env.MAC_BINARY == 'true' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      - name: remove the notary key
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP/notary.p8"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-universal
@@ -65,13 +147,14 @@ jobs:
           if-no-files-found: error
 
   macos-pkg:
-    needs: goreleaser
+    needs: [signing-preflight, goreleaser]
     runs-on: macos-latest
     permissions:
       contents: write   # upload the .pkg files to the draft release
     env:
-      HAS_INSTALLER_CERT: ${{ secrets.APPLE_INSTALLER_P12 != '' }}
-      HAS_NOTARY: ${{ secrets.APPLE_NOTARY_KEY != '' }}
+      MAC_BINARY: ${{ needs.signing-preflight.outputs.mac_binary }}
+      MAC_PKG_SIGN: ${{ needs.signing-preflight.outputs.mac_pkg_sign }}
+      MAC_PKG_NOTARIZE: ${{ needs.signing-preflight.outputs.mac_pkg_notarize }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,11 +164,21 @@ jobs:
           name: macos-universal
           path: build
 
+      # The binary GoReleaser signed and notarized must carry our team's
+      # Developer ID signature before it goes into a package.
+      - name: verify the binary's signature
+        if: ${{ env.MAC_BINARY == 'true' }}
+        run: |
+          set -euo pipefail
+          codesign --verify --strict --verbose=2 build/episki-sensor
+          team="$(codesign -dv build/episki-sensor 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+          test "$team" = "$APPLE_TEAM_ID" || { echo "::error::binary signed by team '$team', want $APPLE_TEAM_ID"; exit 1; }
+
       - name: import installer certificate
-        if: ${{ env.HAS_INSTALLER_CERT == 'true' }}
+        if: ${{ env.MAC_PKG_SIGN == 'true' }}
         env:
-          APPLE_INSTALLER_P12: ${{ secrets.APPLE_INSTALLER_P12 }}
-          APPLE_INSTALLER_P12_PASSWORD: ${{ secrets.APPLE_INSTALLER_P12_PASSWORD }}
+          APPLE_INSTALLER_P12: ${{ secrets.MAC_INSTALLER_CSC_LINK }}
+          APPLE_INSTALLER_P12_PASSWORD: ${{ secrets.MAC_INSTALLER_CSC_KEY_PASSWORD }}
         run: |
           KC="$RUNNER_TEMP/signing.keychain-db"
           PW="$(openssl rand -hex 16)"
@@ -99,13 +192,15 @@ jobs:
           # shellcheck disable=SC2046
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           rm -f "$RUNNER_TEMP/installer.p12"
+          # The identity build-pkg.sh signs with: our team's Developer ID Installer.
+          id="$(security find-identity -v -p basic "$KC" | sed -n "s/.*\"\(Developer ID Installer: .*($APPLE_TEAM_ID)\)\"/\1/p" | head -1)"
+          test -n "$id" || { echo "::error::no Developer ID Installer identity for team $APPLE_TEAM_ID in MAC_INSTALLER_CSC_LINK"; exit 1; }
+          echo "APPLE_INSTALLER_IDENTITY=$id" >> "$GITHUB_ENV"
 
       - name: fetch the pinned osquery (packaging/osquery.lock)
         run: scripts/fetch-osquery.sh darwin
 
-      - name: build the installer and uninstaller (signed only when the installer identity is set)
-        env:
-          APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+      - name: build the installer and uninstaller (signed when MAC_PKG_SIGN)
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           chmod +x build/episki-sensor
@@ -114,18 +209,33 @@ jobs:
           packaging/macos/build-uninstall-pkg.sh "$VERSION" "out/episki-sensor_${VERSION}_darwin_uninstall.pkg"
 
       - name: notarize the packages
-        if: ${{ env.HAS_NOTARY == 'true' && env.HAS_INSTALLER_CERT == 'true' }}
+        if: ${{ env.MAC_PKG_NOTARIZE == 'true' }}
         env:
-          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
-          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          echo "$APPLE_NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          trap 'rm -f "$RUNNER_TEMP/notary.p8"' EXIT
           for PKG in out/*.pkg; do
-            xcrun notarytool submit "$PKG" --key "$RUNNER_TEMP/notary.p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" --wait
+            xcrun notarytool submit "$PKG" --key "$RUNNER_TEMP/notary.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
             xcrun stapler staple "$PKG"
           done
-          rm -f "$RUNNER_TEMP/notary.p8"
+
+      # Gatekeeper's own verdict, as a customer's Mac or an MDM would see it.
+      - name: verify the packages' signatures and notarization
+        if: ${{ env.MAC_PKG_SIGN == 'true' }}
+        run: |
+          set -euo pipefail
+          for PKG in out/*.pkg; do
+            pkgutil --check-signature "$PKG" | grep -q "Developer ID Installer: .*($APPLE_TEAM_ID)" || { echo "::error::$PKG is not signed by team $APPLE_TEAM_ID"; exit 1; }
+            if [ "$MAC_PKG_NOTARIZE" = true ]; then
+              xcrun stapler validate "$PKG"
+              spctl --assess --type install --verbose=2 "$PKG"
+            fi
+          done
 
       # Versioned names, plus stable ones for releases/latest/download/<name>.
       # The checksums job lists every file once all packaging jobs are done.
@@ -140,10 +250,12 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" out/*.pkg --repo "$GITHUB_REPOSITORY" --clobber
 
   windows-msi:
-    needs: goreleaser
+    needs: [signing-preflight, goreleaser]
     runs-on: windows-2025
     permissions:
       contents: write   # upload the .msi files to the draft release
+    env:
+      WINDOWS_SIGNING: ${{ needs.signing-preflight.outputs.windows }}
     defaults:
       run:
         shell: bash
@@ -156,22 +268,19 @@ jobs:
           name: windows-build
           path: windows-build
 
-      - name: stage the binaries
+      # Only our own exe is signed here. osqueryi.exe keeps osquery's own
+      # Authenticode signature, so it is staged after signing.
+      - name: stage the sensor exes
         run: |
           set -euo pipefail
           for pair in x64:amd64 arm64:arm64; do
             arch="${pair%%:*}" goarch="${pair##*:}"
             mkdir -p "stage/$arch"
             cp windows-build/dist/episki-sensor-windows_windows_"$goarch"*/episki-sensor.exe "stage/$arch/"
-            cp "windows-build/build/osquery/windows-$goarch/osqueryi.exe" "stage/$arch/"
           done
-          ls -R stage
 
-      # PLACEHOLDER until sensor-5 / EAOS-321: Authenticode-sign the exes
-      # before they go into the MSI, with Azure Artifact Signing. Off unless
-      # the repository variable WINDOWS_SIGNING_ENABLED is 'true'.
-      - name: sign the exes (gated)
-        if: ${{ vars.WINDOWS_SIGNING_ENABLED == 'true' }}
+      - name: sign the sensor exes
+        if: ${{ env.WINDOWS_SIGNING == 'true' }}
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -184,7 +293,17 @@ jobs:
           files-folder-filter: exe
           files-folder-recurse: true
           file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+
+      - name: stage osqueryi.exe (osquery's signature, untouched)
+        run: |
+          set -euo pipefail
+          for pair in x64:amd64 arm64:arm64; do
+            arch="${pair%%:*}" goarch="${pair##*:}"
+            cp "windows-build/build/osquery/windows-$goarch/osqueryi.exe" "stage/$arch/"
+          done
+          ls -R stage
 
       - name: build the MSIs
         run: |
@@ -195,9 +314,8 @@ jobs:
             packaging/windows/build-msi.sh "$VERSION" "$arch" "stage/$arch/episki-sensor.exe" "stage/$arch/osqueryi.exe" "out/episki-sensor_${VERSION}_windows_${arch}.msi"
           done
 
-      # PLACEHOLDER until sensor-5 / EAOS-321, as above.
-      - name: sign the MSIs (gated)
-        if: ${{ vars.WINDOWS_SIGNING_ENABLED == 'true' }}
+      - name: sign the MSIs
+        if: ${{ env.WINDOWS_SIGNING == 'true' }}
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -209,7 +327,50 @@ jobs:
           files-folder: ${{ github.workspace }}\out
           files-folder-filter: msi
           file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+
+      # Authenticode as Windows sees it: our exe and MSIs Valid, osqueryi.exe
+      # still osquery's.
+      - name: verify the Authenticode signatures
+        if: ${{ env.WINDOWS_SIGNING == 'true' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(Get-ChildItem stage -Recurse -Filter episki-sensor.exe) + @(Get-ChildItem out -Filter *.msi)
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            if ($sig.Status -ne 'Valid' -or -not $sig.TimeStamperCertificate) { throw "$($f.FullName): $($sig.Status) $($sig.StatusMessage)" }
+            Write-Host "$($f.Name): $($sig.SignerCertificate.Subject)"
+          }
+          foreach ($f in Get-ChildItem stage -Recurse -Filter osqueryi.exe) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'OSQUERY') { throw "$($f.FullName): not osquery's signature" }
+          }
+
+      # GoReleaser zipped the exes before they were signed: put the signed
+      # ones in the release's Windows zips too.
+      - name: re-zip the Windows archives with the signed exes
+        if: ${{ env.WINDOWS_SIGNING == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          New-Item -ItemType Directory -Force zips | Out-Null
+          foreach ($pair in @(@('x64','amd64'), @('arm64','arm64'))) {
+            $zip = "episki-sensor_${version}_windows_$($pair[1]).zip"
+            gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --pattern $zip --dir zips
+            if ($LASTEXITCODE -ne 0) { throw "download $zip" }
+            $dir = "zips/$($pair[1])"
+            Expand-Archive "zips/$zip" -DestinationPath $dir
+            Copy-Item -Force "stage/$($pair[0])/episki-sensor.exe" "$dir/episki-sensor.exe"
+            Remove-Item "zips/$zip"
+            Compress-Archive -Path "$dir/*" -DestinationPath "zips/$zip"
+            gh release upload $env:GITHUB_REF_NAME "zips/$zip" --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw "upload $zip" }
+          }
 
       - name: attach the MSIs to the draft release
         env:
