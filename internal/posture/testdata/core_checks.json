@@ -22,7 +22,9 @@
     "platforms": {
       "darwin": [
         "managed_policies",
-        "screenlock"
+        "screenlock",
+        "screensaver_idle",
+        "display_sleep"
       ]
     }
   },

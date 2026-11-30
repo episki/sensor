@@ -531,6 +531,7 @@ type queryLine struct {
 	Platform    string `json:"platform"`
 	Interval    int    `json:"interval_seconds,omitempty"`
 	RunsHere    bool   `json:"runs_on_this_host"`
+	RunAs       string `json:"run_as,omitempty"`
 	Refused     string `json:"refused_by_local_guard,omitempty"`
 	Query       string `json:"query"`
 	Description string `json:"description,omitempty"`
@@ -566,8 +567,13 @@ func cmdQueries(args []string, env Env) error {
 
 	var lines []queryLine
 	add := func(src string, q protocol.ScheduledQuery) {
-		l := queryLine{Source: src, Name: q.Name, Platform: q.Platform, Interval: q.Interval, Query: q.Query, Description: q.Description}
+		l := queryLine{Source: src, Name: q.Name, Platform: q.Platform, Interval: q.Interval, RunAs: q.RunAs, Query: q.Query, Description: q.Description}
 		l.RunsHere = hostfacts.PlatformMatches(q.Platform)
+		if l.RunsHere {
+			if err := sensor.CheckRunAs(q.RunAs, hostfacts.OsqueryPlatform()); err != nil {
+				l.Refused, l.RunsHere = err.Error(), false
+			}
+		}
 		if err := sqlguard.Check(q.Query); err != nil {
 			l.Refused, l.RunsHere = err.Error(), false
 		}
@@ -605,6 +611,9 @@ func cmdQueries(args []string, env Env) error {
 		every := "once, at enrollment"
 		if l.Interval > 0 {
 			every = fmt.Sprintf("every %ds", l.Interval)
+		}
+		if l.RunAs == protocol.RunAsConsoleUser {
+			every += ", as the logged-in user"
 		}
 		fmt.Fprintf(env.Stdout, "\n[%s] %s (%s, %s, %s)\n  %s\n", l.Source, l.Name, l.Platform, every, status, l.Query)
 		if l.Description != "" {

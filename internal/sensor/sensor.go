@@ -31,6 +31,8 @@ import (
 type QueryRunner interface {
 	Available() error
 	Run(ctx context.Context, sql string) ([]osquery.Row, error)
+	// RunAsConsoleUser runs a query the server marked run_as console_user.
+	RunAsConsoleUser(ctx context.Context, sql string) ([]osquery.Row, error)
 	Version(ctx context.Context) (string, error)
 }
 
@@ -577,7 +579,7 @@ func (s *Sensor) runDueQueries(ctx context.Context) {
 		if !s.due(q, now) {
 			continue
 		}
-		rows, err := s.d.Runner.Run(ctx, q.Query)
+		rows, err := s.runQuery(ctx, q)
 		qs.LastRun = now
 		isPosture := posture.IsPostureQuery(hostfacts.OsqueryPlatform(), q.Name)
 		if isPosture {
@@ -611,8 +613,39 @@ func (s *Sensor) runDueQueries(ctx context.Context) {
 	}
 }
 
+// CheckRunAs decides whether a query's run_as can be honoured on platform:
+// the sensor's own account (""), or the console user on macOS. Anything else
+// is refused rather than run as the sensor, so a newer server's intent is
+// never silently widened by an older sensor.
+func CheckRunAs(runAs, platform string) error {
+	switch {
+	case runAs == "":
+		return nil
+	case runAs == protocol.RunAsConsoleUser && platform == posture.Darwin:
+		return nil
+	case runAs == protocol.RunAsConsoleUser:
+		return fmt.Errorf("run_as %q is supported on macOS only", runAs)
+	}
+	return fmt.Errorf("unknown run_as %q", runAs)
+}
+
+// runQuery runs q as its run_as says (runnable has refused any other value).
+// A console_user query with nobody logged in ran and returned nothing: there
+// is no user's setting to read, which the check that reads it reports.
+func (s *Sensor) runQuery(ctx context.Context, q protocol.ScheduledQuery) ([]osquery.Row, error) {
+	if q.RunAs != protocol.RunAsConsoleUser {
+		return s.d.Runner.Run(ctx, q.Query)
+	}
+	rows, err := s.d.Runner.RunAsConsoleUser(ctx, q.Query)
+	if errors.Is(err, osquery.ErrNoConsoleUser) {
+		return []osquery.Row{}, nil
+	}
+	return rows, err
+}
+
 // runnable records q's state and reports whether it may run here now: its
-// platform matches, the local guard allows it and osquery is available.
+// platform matches, its run_as is one this sensor knows, the local guard
+// allows it and osquery is available.
 func (s *Sensor) runnable(q protocol.ScheduledQuery) (*QueryState, bool) {
 	qs := s.queryState[q.Name]
 	if qs == nil {
@@ -621,6 +654,13 @@ func (s *Sensor) runnable(q protocol.ScheduledQuery) (*QueryState, bool) {
 	}
 	if !hostfacts.PlatformMatches(q.Platform) {
 		qs.Skipped = "platform " + q.Platform
+		return qs, false
+	}
+	if err := CheckRunAs(q.RunAs, hostfacts.OsqueryPlatform()); err != nil {
+		if qs.Refused == "" {
+			s.d.Log.Warn("refusing server query", "name", q.Name, "reason", err)
+		}
+		qs.Refused = err.Error()
 		return qs, false
 	}
 	if err := sqlguard.Check(q.Query); err != nil {

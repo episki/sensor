@@ -5,7 +5,10 @@ Thanks for helping. A few ground rules keep the sensor trustworthy:
 1. **Read-only stays read-only.** Changes that start a process other than
    osquery, write to the host, or open a listening port will not be
    accepted outside a reviewed design (see *Future: tasks* in
-   `docs/protocol.md`).
+   `docs/protocol.md`). The one such design today is macOS's
+   `run_as: console_user` (osquery behind `/bin/launchctl asuser` and
+   `/usr/bin/sudo -n`, as the logged-in user; *Queries run as the logged-in
+   user* in `docs/queries.md`); widening it is a design change too.
 2. **The guard only gets stricter by default.** Loosening
    `internal/sqlguard` (removing a denied table or pattern) needs a security
    rationale in the PR and a test that shows what is still refused.

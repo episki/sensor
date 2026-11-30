@@ -18,6 +18,8 @@ var baselinePack = []string{
 	"SELECT * FROM disk_encryption;",
 	"SELECT * FROM bitlocker_info;",
 	"SELECT * FROM screenlock;",
+	"SELECT key, value, host FROM preferences WHERE domain = 'com.apple.screensaver';",
+	"SELECT key, subkey, value FROM preferences WHERE domain = '/Library/Preferences/com.apple.PowerManagement';",
 	"SELECT * FROM alf;",
 	"SELECT * FROM windows_security_center;",
 	"SELECT * FROM iptables;",

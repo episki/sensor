@@ -221,32 +221,67 @@ func TestLinuxRootMustBeShownEncrypted(t *testing.T) {
 }
 
 func TestScreenLockReportsTheTimeoutOrAnError(t *testing.T) {
-	mp := func(rows ...osquery.Row) Inputs {
-		return Inputs{"managed_policies": ran(rows...), "screenlock": ran()}
-	}
 	ss := func(name, value string) osquery.Row {
 		return osquery.Row{"domain": "com.apple.screensaver", "name": name, "value": value}
 	}
-	r := one(t, Darwin, "screen_lock", mp(ss("askForPassword", "1"), ss("askForPasswordDelay", "5"), ss("idleTime", "600")))
-	if r.Status != Pass || r.Observed["timeout_seconds"] != 605 {
-		t.Fatalf("managed: %+v", r)
+	lock := func(enabled, grace string) []osquery.Row {
+		return []osquery.Row{{"enabled": enabled, "grace_period": grace}}
 	}
-	if r := one(t, Darwin, "screen_lock", mp(ss("askForPassword", "0"), ss("idleTime", "600"))); r.Status != Fail {
-		t.Fatalf("managed off: %+v", r)
+	idle := func(host, seconds string) osquery.Row {
+		return osquery.Row{"key": "idleTime", "value": seconds, "host": host}
 	}
-	if r := one(t, Darwin, "screen_lock", mp(ss("askForPassword", "1"))); r.Status != Error {
-		t.Fatalf("no idle time: a pass without the fact is not a pass: %+v", r)
+	// What osquery's preferences table returns for PowerManagement: every
+	// setting, each power source's display sleep in minutes.
+	display := func(battery, ac string) []osquery.Row {
+		return []osquery.Row{
+			{"key": "Battery Power", "subkey": "Display Sleep Timer", "value": battery},
+			{"key": "AC Power", "subkey": "Display Sleep Timer", "value": ac},
+			{"key": "AC Power", "subkey": "System Sleep Timer", "value": "1"},
+		}
 	}
-	user := Inputs{"managed_policies": ran(), "screenlock": ran(osquery.Row{"enabled": "1", "grace_period": "0"})}
-	if r := one(t, Darwin, "screen_lock", user); r.Status != Error {
-		t.Fatalf("screenlock row alone cannot pass: %+v", r)
+	in := func(managed []osquery.Row, screenlock []osquery.Row, idleRows []osquery.Row, displayRows []osquery.Row) Inputs {
+		return Inputs{"managed_policies": ran(managed...), "screenlock": ran(screenlock...), "screensaver_idle": ran(idleRows...), "display_sleep": ran(displayRows...)}
 	}
-	user["screenlock"] = ran(osquery.Row{"enabled": "0", "grace_period": "0"})
-	if r := one(t, Darwin, "screen_lock", user); r.Status != Fail {
-		t.Fatalf("screenlock disabled: %+v", r)
+	cases := []struct {
+		name    string
+		in      Inputs
+		status  string
+		timeout any
+	}{
+		{"mdm: idle time plus delay", in([]osquery.Row{ss("askForPassword", "1"), ss("askForPasswordDelay", "5"), ss("idleTime", "600")}, nil, nil, nil), Pass, 605},
+		{"mdm: no password", in([]osquery.Row{ss("askForPassword", "0"), ss("idleTime", "600")}, nil, nil, nil), Fail, nil},
+		{"mdm: no idle time and nothing else readable", in([]osquery.Row{ss("askForPassword", "1")}, nil, nil, nil), Error, nil},
+		{"mdm: no idle time, display sleep bounds it", in([]osquery.Row{ss("askForPassword", "1"), ss("askForPasswordDelay", "5")}, nil, nil, display("2", "10")), Pass, 605},
+		{"mdm wins over the user's idle time", in([]osquery.Row{ss("askForPassword", "1"), ss("idleTime", "120")}, lock("1", "300"), []osquery.Row{idle("current", "1200")}, nil), Pass, 120},
+		// The Mac this was found on: screen saver at 5 min, display 2 min on
+		// battery / 10 on AC, 5 min grace. Worst power source: 5 + 5 min.
+		{"user: screen saver first, worst power source", in(nil, lock("1", "300"), []osquery.Row{idle("current", "300")}, display("2", "10")), Pass, 600},
+		{"user: display sleep first", in(nil, lock("1", "0"), []osquery.Row{idle("current", "1200")}, display("5", "5")), Pass, 300},
+		{"user: per-host idle time wins", in(nil, lock("1", "0"), []osquery.Row{idle("any", "60"), idle("current", "600")}, nil), Pass, 600},
+		{"user: any-host idle time when no per-host one", in(nil, lock("1", "0"), []osquery.Row{idle("any", "60")}, nil), Pass, 60},
+		{"user: display never sleeps on AC, screen saver decides", in(nil, lock("1", "60"), []osquery.Row{idle("current", "300")}, display("2", "0")), Pass, 360},
+		{"user: idle time unknown, display sleep bounds it", in(nil, lock("1", "0"), nil, display("2", "10")), Pass, 600},
+		{"user: both off never locks", in(nil, lock("1", "0"), []osquery.Row{idle("current", "0")}, display("0", "0")), Fail, nil},
+		{"user: screen saver off, display unknown", in(nil, lock("1", "0"), []osquery.Row{idle("current", "0")}, nil), Error, nil},
+		{"user: no trigger readable", in(nil, lock("1", "0"), nil, nil), Error, nil},
+		{"user: no password", in(nil, lock("0", "0"), []osquery.Row{idle("current", "300")}, nil), Fail, nil},
+		{"user: password never asked", in(nil, lock("1", "-1"), []osquery.Row{idle("current", "300")}, nil), Fail, nil},
+		{"user: grace period unreadable", in(nil, lock("1", "soon"), []osquery.Row{idle("current", "300")}, nil), Error, nil},
+		{"nobody logged in, no mdm", in(nil, nil, nil, display("2", "10")), Error, nil},
 	}
-	if r := one(t, Darwin, "screen_lock", Inputs{"managed_policies": ran(), "screenlock": ran()}); r.Status != Error {
-		t.Fatalf("nothing readable: %+v", r)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := one(t, Darwin, "screen_lock", c.in)
+			if r.Status != c.status {
+				t.Fatalf("status %s, want %s: %+v", r.Status, c.status, r)
+			}
+			if c.status == Pass && r.Observed["timeout_seconds"] != c.timeout {
+				t.Fatalf("timeout %v, want %v: %+v", r.Observed["timeout_seconds"], c.timeout, r)
+			}
+			if c.status == Error && r.Observed != nil {
+				t.Fatalf("an error carries no facts: %+v", r)
+			}
+		})
 	}
 	if r := one(t, Windows, "screen_lock", Inputs{}); r.Status != NA {
 		t.Fatalf("windows: %+v", r)

@@ -183,7 +183,14 @@ type ScheduledQuery struct {
 	Interval    int    `json:"interval"`
 	Platform    string `json:"platform"`
 	Description string `json:"description"`
+	// RunAs is "" (the sensor's own account) or RunAsConsoleUser. Any other
+	// value is refused, never run as the sensor.
+	RunAs string `json:"run_as,omitempty"`
 }
+
+// RunAsConsoleUser runs the query as the user logged in at the console, in
+// their login session (macOS): osquery.Runner.RunAsConsoleUser.
+const RunAsConsoleUser = "console_user"
 
 // Config is what GET /config returns.
 type Config struct {
