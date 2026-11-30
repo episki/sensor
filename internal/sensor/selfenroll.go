@@ -25,9 +25,11 @@ type SelfEnrollment struct {
 	Resolve func() (EnrollTarget, error)
 	// LoadPending and RemovePending reach a browser approval started by
 	// `episki-sensor activate --begin`, polled when there is no key (nil:
-	// none). LoadPending returns nil, nil when there is none.
+	// none). LoadPending returns nil, nil when there is none. RemovePending
+	// removes the approval only while it is still the one with deviceCode, so
+	// finishing an old approval never deletes a newer `--begin`'s.
 	LoadPending   func() (*enrollsrc.Pending, error)
-	RemovePending func() error
+	RemovePending func(deviceCode string) error
 }
 
 // EnrollTarget is one enrollment credential and the origin to use it with.
@@ -54,9 +56,10 @@ func (s *Sensor) selfEnroll(ctx context.Context, identity func(context.Context) 
 		return Jitter(notEnrolledWait, 0.2, s.d.Rand)
 	}
 	now := s.d.Now()
-	if now.Before(s.nextEnrollTry) {
-		return Jitter(min(s.nextEnrollTry.Sub(now), rejectedWait), 0.1, s.d.Rand)
-	}
+	// Sources are re-read every cycle (about a minute), even while a refused
+	// key waits out its hour, so a key removed in favour of a browser
+	// approval, or a pending approval, is noticed at once. The hour limits
+	// only requests made with a key.
 	t, err := e.Resolve()
 	if errors.Is(err, ErrNoEnrollmentKey) {
 		if wait, handled := s.pollPendingActivation(ctx); handled {
@@ -68,6 +71,9 @@ func (s *Sensor) selfEnroll(ctx context.Context, identity func(context.Context) 
 	if err != nil {
 		s.recordError(fmt.Errorf("not enrolled, and the enrollment key cannot be used: %w", err))
 		return Jitter(notEnrolledWait, 0.2, s.d.Rand)
+	}
+	if now.Before(s.nextEnrollTry) {
+		return Jitter(min(s.nextEnrollTry.Sub(now), notEnrolledWait), 0.1, s.d.Rand)
 	}
 	opts := EnrollOptions{Server: t.Server, Token: t.Token, AllowInsecureLocalhost: t.AllowInsecureLocalhost}
 	if identity != nil {
@@ -85,10 +91,11 @@ func (s *Sensor) selfEnroll(ctx context.Context, identity func(context.Context) 
 	if err != nil {
 		s.recordError(fmt.Errorf("enrolling with the key from %s: %w", t.Source, err))
 		if errors.Is(err, ErrTokenRefused) {
-			// Unknown, expired, revoked or used up: a replaced key is picked
-			// up on the next attempt.
+			// Unknown, expired, revoked or used up: no request with a key for
+			// an hour (a replaced key is used then), but keep reading the
+			// sources every minute for a browser approval.
 			s.nextEnrollTry = now.Add(rejectedWait)
-			return Jitter(rejectedWait, 0.2, s.d.Rand)
+			return Jitter(notEnrolledWait, 0.2, s.d.Rand)
 		}
 		return s.backoff.Next()
 	}

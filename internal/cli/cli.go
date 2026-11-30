@@ -357,7 +357,7 @@ func hostEnrollment(cfg *config.Config, env Env) *sensor.SelfEnrollment {
 	src := enrollSources(cfg, env)
 	return &sensor.SelfEnrollment{
 		LoadPending:   func() (*enrollsrc.Pending, error) { return enrollsrc.LoadPending(cfg.StateDir) },
-		RemovePending: func() error { return enrollsrc.RemovePending(cfg.StateDir) },
+		RemovePending: func(deviceCode string) error { return enrollsrc.RemovePendingIf(cfg.StateDir, deviceCode) },
 		Resolve: func() (sensor.EnrollTarget, error) {
 			k, err := src.Resolve()
 			if errors.Is(err, enrollsrc.ErrNone) {

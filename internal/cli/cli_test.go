@@ -447,3 +447,23 @@ func TestSetDeploymentKeyFromFile(t *testing.T) {
 		t.Fatal("an error leaked the key")
 	}
 }
+
+func TestActivateBeginRefusesForce(t *testing.T) {
+	te := newEnv(t)
+	if code := Main([]string{"activate", "--begin", "--force"}, te.Env); code != 2 || !strings.Contains(te.err.String(), "interactively") {
+		t.Fatalf("activate --begin --force = %d: %s", code, te.err.String())
+	}
+}
+
+// --open-url, run as the installing user, does not need the service's config.
+func TestActivateOpenURLWithoutReadableConfig(t *testing.T) {
+	te := newEnv(t)
+	te.vars[config.EnvConfigFile] = filepath.Join(t.TempDir(), "absent", "config.json") // unreadable for this user
+	_, cfg, err := parseActivate([]string{"--open-url"}, te.Env)
+	if err != nil || cfg.StateDir != te.vars[config.EnvStateDir] {
+		t.Fatalf("cfg=%+v err=%v", cfg, err)
+	}
+	if _, _, err := parseActivate([]string{"--begin"}, te.Env); err == nil {
+		t.Fatal("--begin ignored an unreadable config")
+	}
+}
