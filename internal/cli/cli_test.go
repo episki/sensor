@@ -354,3 +354,30 @@ func TestActivateDenied(t *testing.T) {
 		t.Fatalf("activate = %d: %s", code, te.err.String())
 	}
 }
+
+// A development build linked with a loopback http default may use it without
+// --insecure-localhost; any other http default stays refused.
+func TestBuiltinServerAllowsOnlyALoopbackHTTPDefault(t *testing.T) {
+	saved := version.DefaultServer
+	t.Cleanup(func() { version.DefaultServer = saved })
+	for server, want := range map[string]bool{
+		"https://app.episki.com":  false,
+		"http://localhost:3010":   true,
+		"http://127.0.0.1:3010":   true,
+		"http://evil.example.com": false,
+	} {
+		version.DefaultServer = server
+		if s, insecure := builtinServer(false); s != server || insecure != want {
+			t.Errorf("%s: insecure = %v, want %v", server, insecure, want)
+		}
+	}
+	version.DefaultServer = "http://localhost:3010"
+	te := newEnv(t)
+	if o, _, err := ParseEnroll([]string{"--token", goodToken}, te.Env); err != nil || o.Server != "http://localhost:3010" || !o.Insecure {
+		t.Fatalf("o=%+v err=%v", o, err)
+	}
+	// Naming an http server explicitly still needs the flag.
+	if _, _, err := ParseEnroll([]string{"--server", "http://localhost:3010", "--token", goodToken}, te.Env); err == nil {
+		t.Fatal("an explicit http server was accepted without --insecure-localhost")
+	}
+}

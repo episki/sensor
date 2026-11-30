@@ -13,7 +13,6 @@ import (
 	"github.com/episki/sensor/internal/config"
 	"github.com/episki/sensor/internal/enrollsrc"
 	"github.com/episki/sensor/internal/sensor"
-	"github.com/episki/sensor/internal/version"
 )
 
 // ActivateOptions are the parsed activate flags.
@@ -58,7 +57,7 @@ func parseActivate(args []string, env Env) (*ActivateOptions, *config.Config, er
 		o.Server = cfg.Server
 	}
 	if o.Server == "" {
-		o.Server = version.DefaultServer
+		o.Server, o.Insecure = builtinServer(o.Insecure)
 	}
 	return o, cfg, nil
 }

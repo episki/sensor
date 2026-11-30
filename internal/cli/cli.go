@@ -227,7 +227,7 @@ func ParseEnroll(args []string, env Env) (*EnrollOptions, *config.Config, error)
 		o.Server = cfg.Server
 	}
 	if o.Server == "" {
-		o.Server = version.DefaultServer
+		o.Server, o.Insecure = builtinServer(o.Insecure)
 	}
 	if _, err := protocol.ValidateServer(o.Server, o.Insecure); err != nil {
 		return nil, nil, usageError{err}
@@ -362,14 +362,14 @@ func hostEnrollment(cfg *config.Config, env Env) *sensor.SelfEnrollment {
 			if err != nil {
 				return sensor.EnrollTarget{}, err
 			}
-			server := k.Server
+			server, insecure := k.Server, k.AllowInsecureLocalhost
 			if server == "" {
 				server = cfg.Server
 			}
 			if server == "" {
-				server = version.DefaultServer
+				server, insecure = builtinServer(insecure)
 			}
-			return sensor.EnrollTarget{Server: server, AllowInsecureLocalhost: k.AllowInsecureLocalhost, Token: k.Token, Source: k.Source}, nil
+			return sensor.EnrollTarget{Server: server, AllowInsecureLocalhost: insecure, Token: k.Token, Source: k.Source}, nil
 		},
 	}
 }
@@ -696,4 +696,20 @@ func cmdSetDeploymentKey(args []string, env Env) error {
 	fmt.Fprintf(env.Stdout, "Deployment key saved to %s. The sensor service enrolls with it within a minute; check with `episki-sensor status`.\n",
 		filepath.Join(cfg.StateDir, enrollsrc.FileName))
 	return nil
+}
+
+// builtinServer is the server a build names when nothing else does
+// (version.DefaultServer), and whether to allow plain http to it. Release
+// builds name https://app.episki.com. A development build linked with a
+// loopback http default (-X …version.DefaultServer=http://localhost:3000)
+// may use it without --insecure-localhost: whoever built the binary chose
+// it, and ValidateServer still allows http only to a loopback host.
+func builtinServer(insecure bool) (string, bool) {
+	s := version.DefaultServer
+	if _, err := protocol.ValidateServer(s, false); err != nil {
+		if _, err := protocol.ValidateServer(s, true); err == nil {
+			return s, true
+		}
+	}
+	return s, insecure
 }
