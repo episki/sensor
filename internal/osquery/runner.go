@@ -1,7 +1,12 @@
-// Package osquery runs osquery's interactive shell, osqueryi, one query at a
-// time: `osqueryi --json --disable_extensions=true "<sql>"`, with a timeout, an
+// Package osquery runs osquery's interactive shell one query at a time:
+// `<osquery> -S --json --disable_extensions=true "<sql>"`, with a timeout, an
 // output cap, a minimal environment and a fixed argv. It is the only process
-// the sensor ever starts.
+// the sensor service ever starts.
+//
+// -S selects shell mode explicitly. The packages bundle osquery's own binary,
+// which on macOS and Linux is named osqueryd and would otherwise start as a
+// daemon (osquery picks the mode from its file name); osqueryi accepts -S too,
+// so every install runs the same argv.
 //
 // Why one-shot osqueryi rather than a long-running osqueryd with an
 // extension socket: no daemon to supervise, no socket to secure, nothing
@@ -37,6 +42,9 @@ type Row map[string]string
 // native host facts and reports osquery_version null.
 var ErrUnavailable = errors.New("osqueryi is not available")
 
+// shellFlag forces osquery's shell mode whatever the binary is called.
+const shellFlag = "-S"
+
 // DefaultMaxOutput caps one query's stdout (a large package list is a few MB).
 const DefaultMaxOutput = 32 * 1024 * 1024
 
@@ -71,7 +79,7 @@ func (r *Runner) Run(ctx context.Context, sql string) ([]Row, error) {
 	if err := sqlguard.Check(sql); err != nil {
 		return nil, fmt.Errorf("refused by local guard: %w", err)
 	}
-	out, err := r.exec(ctx, "--json", "--disable_extensions=true", sql)
+	out, err := r.exec(ctx, shellFlag, "--json", "--disable_extensions=true", sql)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +90,7 @@ var versionRE = regexp.MustCompile(`(\d+\.\d+\.\d+[0-9A-Za-z.\-+]*)`)
 
 // Version returns osqueryi's version (`osqueryi --version`).
 func (r *Runner) Version(ctx context.Context) (string, error) {
-	out, err := r.exec(ctx, "--version")
+	out, err := r.exec(ctx, shellFlag, "--version")
 	if err != nil {
 		return "", err
 	}

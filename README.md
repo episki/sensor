@@ -8,9 +8,10 @@ install on your fleet.
 
 ## The transparency promise
 
-- **Read-only.** The only process the sensor ever starts is `osqueryi`, with a
-  fixed argument list, to run a `SELECT`. It executes no commands, scripts or
-  updates, and opens no listening port.
+- **Read-only.** The only process the sensor ever starts is osquery, in shell
+  mode with a fixed argument list, to run a `SELECT`. Every package bundles a
+  pinned, checksum-verified osquery, so there is nothing else to install. It
+  executes no commands, scripts or updates, and opens no listening port.
 - **Files only under a default-deny allowlist.** When an episki admin asks for
   configuration files as evidence, the sensor reads only what a profile
   allows, never anything on its compiled-in hard deny (keys, shadow files,
@@ -65,11 +66,12 @@ and verify it against `checksums.txt`.
 sudo apt install ./episki-sensor_<version>_linux_amd64.deb   # or: sudo dnf install ./episki-sensor-<version>.x86_64.rpm
 ```
 
-Install osquery from [osquery's repositories](https://osquery.io/downloads)
-for full inventory; without it the sensor reports basic host facts only.
+osquery is included: the package installs its own pinned copy at
+`/opt/episki-sensor/lib/osqueryd` (see [docs/packaging.md](docs/packaging.md#bundled-osquery)).
 
 **macOS:** open `episki-sensor_<version>_darwin_universal.pkg`. It installs
-`/opt/episki-sensor/bin/episki-sensor` and a launchd daemon
+`/opt/episki-sensor/bin/episki-sensor`, osquery's own signed
+`osquery.app` under `/opt/episki-sensor/lib/`, and a launchd daemon
 (`com.episki.sensor`).
 
 **Windows:** unzip, then from an elevated PowerShell in that folder run

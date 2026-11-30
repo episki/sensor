@@ -5,8 +5,9 @@ import (
 	"path/filepath"
 )
 
-// OsqueryiCandidates lists where osqueryi is looked for, in order: next to the
-// sensor binary (how packages ship it), then the platform's usual install
+// OsqueryiCandidates lists where osquery is looked for, in order: an osqueryi
+// next to the sensor binary, the osquery the packages bundle (relative to the
+// sensor binary, then at its packaged path), then osquery's own install
 // locations. $PATH is deliberately not searched.
 func OsqueryiCandidates() []string {
 	var out []string
@@ -14,7 +15,11 @@ func OsqueryiCandidates() []string {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = real
 		}
-		out = append(out, filepath.Join(filepath.Dir(exe), osqueryiName))
+		dir := filepath.Dir(exe)
+		out = append(out, filepath.Join(dir, osqueryiName))
+		if bundledOsqueryRel != "" {
+			out = append(out, filepath.Join(dir, "..", "lib", filepath.FromSlash(bundledOsqueryRel)))
+		}
 	}
 	return append(out, osqueryiCandidates()...)
 }

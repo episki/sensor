@@ -8,3 +8,4 @@ token.txt
 *.pkg
 *.msi
 .DS_Store
+/build/

@@ -3,7 +3,7 @@
 Thanks for helping. A few ground rules keep the sensor trustworthy:
 
 1. **Read-only stays read-only.** Changes that start a process other than
-   `osqueryi`, write to the host, or open a listening port will not be
+   osquery, write to the host, or open a listening port will not be
    accepted outside a reviewed design (see *Future: tasks* in
    `docs/protocol.md`).
 2. **The guard only gets stricter by default.** Loosening

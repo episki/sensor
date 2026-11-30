@@ -15,7 +15,7 @@ import (
 // minimal environment, so the fake learns what to do from a file in its
 // working directory (the runner's WorkDir) instead.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && (os.Args[1] == "--json" || os.Args[1] == "--version") {
+	if len(os.Args) > 2 && os.Args[1] == shellFlag && (os.Args[2] == "--json" || os.Args[2] == "--version") {
 		os.Exit(fakeOsqueryi())
 	}
 	os.Exit(m.Run())
@@ -24,7 +24,7 @@ func TestMain(m *testing.M) {
 func fakeOsqueryi() int {
 	_ = os.WriteFile("argv.txt", []byte(strings.Join(os.Args[1:], "\x00")), 0o600)
 	_ = os.WriteFile("argv0.txt", []byte(os.Args[0]), 0o600)
-	if os.Args[1] == "--version" {
+	if os.Args[2] == "--version" {
 		fmt.Println("osqueryi version 5.13.1")
 		return 0
 	}
@@ -69,7 +69,7 @@ func TestRunParsesRowsWithFixedArgv(t *testing.T) {
 		t.Fatalf("rows = %+v", rows)
 	}
 	argv, _ := os.ReadFile(filepath.Join(r.WorkDir, "argv.txt"))
-	want := strings.Join([]string{"--json", "--disable_extensions=true", "SELECT * FROM system_info;"}, "\x00")
+	want := strings.Join([]string{"-S", "--json", "--disable_extensions=true", "SELECT * FROM system_info;"}, "\x00")
 	if string(argv) != want {
 		t.Fatalf("argv = %q, want %q", argv, want)
 	}

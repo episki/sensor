@@ -543,4 +543,4 @@ Remote actions on a host (remediation) are a possible future feature. If they
 come, they will be off by default per host, approval-gated in episki, signed
 by the server and verified by the sensor, and blockable by local policy that
 the server cannot override. v1 contains no code for them: the only process the
-sensor starts is `osqueryi`, with a fixed argv.
+sensor starts is osquery, in shell mode (`-S`), with a fixed argv.

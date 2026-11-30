@@ -25,6 +25,10 @@ func DefaultStateDir() string { return filepath.Join(programData(), "episki-sens
 
 func DefaultConfigFile() string { return filepath.Join(programData(), "episki-sensor", "config.json") }
 
+// bundledOsqueryRel is empty on Windows: the MSI puts osqueryi.exe next to
+// episki-sensor.exe, which is already the first candidate.
+const bundledOsqueryRel = ""
+
 func osqueryiCandidates() []string {
 	return []string{
 		filepath.Join(programFiles(), "episki-sensor", "osqueryi.exe"),

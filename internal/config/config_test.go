@@ -81,3 +81,29 @@ func TestCheckinIntervalOnlyLengthens(t *testing.T) {
 		t.Fatalf("longer local override must apply, got %v", got)
 	}
 }
+
+// The packages' bundled osquery is a candidate, relative to the sensor binary
+// and at its packaged path, ahead of osquery's own install locations.
+func TestOsqueryiCandidatesIncludeBundledCopy(t *testing.T) {
+	if bundledOsqueryRel == "" {
+		t.Skip("bundled osqueryi.exe sits next to the binary on this OS")
+	}
+	cands := OsqueryiCandidates()
+	if len(cands) < 3 {
+		t.Fatalf("candidates = %v", cands)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	rel := filepath.Join(filepath.Dir(exe), "..", "lib", filepath.FromSlash(bundledOsqueryRel))
+	if cands[1] != rel {
+		t.Errorf("candidate[1] = %q, want %q", cands[1], rel)
+	}
+	if cands[2] != "/opt/episki-sensor/lib/"+bundledOsqueryRel {
+		t.Errorf("candidate[2] = %q, want the packaged path", cands[2])
+	}
+}

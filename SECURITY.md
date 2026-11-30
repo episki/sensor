@@ -20,8 +20,8 @@ you in the release notes unless you prefer otherwise.
 
 Especially interesting:
 
-- running anything other than `osqueryi` with its fixed arguments, or any
-  write through osquery;
+- running anything other than osquery (in shell mode) with its fixed
+  arguments, or any write through osquery;
 - a server-supplied query that reaches a denied table or bypasses the local
   guard (`internal/sqlguard`);
 - disclosure of the sensor secret or enrollment token (files, logs, process
