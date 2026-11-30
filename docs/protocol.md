@@ -239,7 +239,14 @@ Every query is checked by the local guard before it runs
   successfully, and never sends an empty list because osquery is missing or a
   query failed.
 - At most 20 000 items; `name` ≤ 500, `version` ≤ 200, `publisher` ≤ 200
-  characters; `installed_at` RFC 3339 with offset. The body ≤ 4 MiB as sent
+  characters; `installed_at` RFC 3339 with offset.
+- Linux packages also carry what matching security advisories needs
+  (advisories are keyed by source package): `source` (the source package,
+  only when it differs from `name`: deb `Source`, or the name in rpm's
+  `SOURCERPM`), `source_version` (deb only, when the source's version differs,
+  e.g. a binNMU), `epoch` (rpm only, when non-zero; a deb `version` already
+  includes its epoch) and `arch`. A server that does not know them ignores
+  them. The body ≤ 4 MiB as sent
   (gzipped, see *Transport*) and ≤ 32 MiB inflated.
 - **`containers`** (EAOS-320) follows the same rule: omitted = untouched; a
   list (even `[]`) = every Docker container on the host, and whatever it no
@@ -585,6 +592,10 @@ the token's expiry and use count.
 | `serial_number` | string? | `system_info.hardware_serial` (placeholders like "To be filled by O.E.M." dropped) |
 | `os_family` | `macos`/`windows`/`linux`/`other` | Go's `runtime.GOOS` |
 | `os_name`, `os_version`, `os_build` (≤ 100) | string? | `os_version` → `/etc/os-release`, `SystemVersion.plist`, registry `CurrentVersion` |
+| `os_revision` (≤ 100) | string? | Windows only: the update build revision (UBR), i.e. the cumulative update installed, so `os_build`.`os_revision` is the full OS build (26100.9974). `os_version.revision` → registry `CurrentVersion\UBR` (64-bit view) |
+| `os_edition`, `os_installation_type` (≤ 100) | string? | Windows only: registry `CurrentVersion\EditionID` (Professional, Enterprise, ServerStandard…) and `InstallationType` (Client, Server, Server Core). Windows 11 24H2 and Server 2025 share build 26100 but get different updates |
+| `os_platform` (≤ 100) | string? | Linux only: the distribution id. `os_version.platform` → `/etc/os-release` `ID` (ubuntu, debian, rocky…) |
+| `kernel_version` (≤ 100) | string? | the running kernel: `kernel_info.version` → `uname -r`. Compared with the newest installed kernel package, it shows a pending reboot |
 | `hardware_type` | `laptop`/`desktop`/`server`/`compute_instance`/`k8s_cluster`? | derived from model/vendor (MacBook → laptop; Linux on a cloud/VM vendor → compute_instance, else server); omitted otherwise |
 | `hardware_vendor`, `hardware_model` (≤ 200) | string? | `system_info` |
 | `mac_addresses` (≤ 64) | string[] | `interface_details.mac` → Go `net.Interfaces()`; all-zero/broadcast dropped |

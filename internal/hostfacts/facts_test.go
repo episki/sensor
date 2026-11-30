@@ -112,3 +112,98 @@ func TestCollectNativeDoesNotPanic(t *testing.T) {
 		t.Fatal("no hostname")
 	}
 }
+
+// Linux packages carry what advisory matching needs: the source package (when
+// it differs), its version (a binNMU), an RPM epoch and the arch.
+func TestSoftwarePackageSourceFields(t *testing.T) {
+	res := Results{
+		QDebPackages: {
+			{"name": "libssl3t64", "version": "3.0.13-0ubuntu3.4", "source": "openssl", "arch": "amd64", "status": "install ok installed"},
+			{"name": "openssl", "version": "3.0.13-0ubuntu3.4", "source": "", "arch": "amd64", "status": "install ok installed"},
+			{"name": "libfoo1", "version": "1.2-3+b1", "source": "foo (1.2-3)", "arch": "arm64", "status": "install ok installed"},
+			{"name": "", "version": "1", "source": "ghost"},
+			{"name": "removed", "version": "1", "status": "deinstall ok config-files"},
+		},
+		QRPMPackages: {
+			{"name": "openssl-libs", "version": "3.0.7", "release": "24.el9", "epoch": "1", "arch": "x86_64", "source": "openssl-3.0.7-24.el9.src.rpm"},
+			{"name": "bash", "version": "5.1.8", "release": "9.el9", "epoch": "", "arch": "x86_64", "source": "bash-5.1.8-9.el9.src.rpm"},
+			{"name": "gpg-pubkey", "version": "fd431d51", "release": "4ae0493b", "epoch": "(none)", "arch": "(none)", "source": ""},
+		},
+	}
+	sw, _ := Software(res)
+	got := map[string]protocol.SoftwareItem{}
+	for _, s := range sw {
+		got[s.Name] = s
+	}
+	str := func(p *string) string {
+		if p == nil {
+			return "<nil>"
+		}
+		return *p
+	}
+	cases := []struct{ name, source, srcVer, epoch, arch string }{
+		{"libssl3t64", "openssl", "<nil>", "<nil>", "amd64"},
+		{"openssl", "<nil>", "<nil>", "<nil>", "amd64"},
+		{"libfoo1", "foo", "1.2-3", "<nil>", "arm64"},
+		{"openssl-libs", "openssl", "<nil>", "1", "x86_64"},
+		{"bash", "<nil>", "<nil>", "<nil>", "x86_64"},
+		{"gpg-pubkey", "<nil>", "<nil>", "<nil>", "(none)"},
+	}
+	for _, c := range cases {
+		s, ok := got[c.name]
+		if !ok {
+			t.Errorf("%s missing", c.name)
+			continue
+		}
+		if str(s.Source) != c.source || str(s.SourceVersion) != c.srcVer || str(s.Epoch) != c.epoch || str(s.Arch) != c.arch {
+			t.Errorf("%s: source=%s source_version=%s epoch=%s arch=%s", c.name, str(s.Source), str(s.SourceVersion), str(s.Epoch), str(s.Arch))
+		}
+	}
+	if _, ok := got["removed"]; ok {
+		t.Error("a removed package was listed")
+	}
+	if len(sw) != 6 {
+		t.Errorf("%d items", len(sw))
+	}
+}
+
+func TestRPMSourceName(t *testing.T) {
+	for in, want := range map[string]string{
+		"openssl-3.0.7-24.el9.src.rpm":         "openssl",
+		"python3.11-3.11.7-1.el9.src.rpm":      "python3.11",
+		"kernel-5.14.0-427.13.1.el9_4.src.rpm": "kernel",
+		"foo-bar-baz-1.0-1.nosrc.rpm":          "foo-bar-baz",
+		"":                                     "",
+		"not-an-srpm":                          "",
+		"x.src.rpm":                            "",
+	} {
+		if got := rpmSourceName(in); got != want {
+			t.Errorf("rpmSourceName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Windows' UBR comes from os_version.revision (or the registry natively);
+// the kernel and distribution id from kernel_info / os_version on Linux.
+func TestPatchLevelFacts(t *testing.T) {
+	res := Results{
+		QOSVersion:  {{"name": "Microsoft Windows 11 Pro", "version": "10.0.26100", "build": "26100", "revision": "9974", "platform": "windows"}},
+		QKernelInfo: {{"version": "6.8.0-45-generic"}},
+	}
+	nat := Native{OSRevision: "1", OSEdition: "Professional", OSInstallationType: "Client", KernelVersion: "native", OSPlatform: "native"}
+	h := Facts(res, nat, "")
+	if h.OSRevision == nil || *h.OSRevision != "9974" {
+		t.Errorf("revision = %v", h.OSRevision)
+	}
+	if h.OSEdition == nil || *h.OSEdition != "Professional" || h.OSInstallationType == nil || *h.OSInstallationType != "Client" {
+		t.Errorf("edition=%v type=%v", h.OSEdition, h.OSInstallationType)
+	}
+	if h.KernelVersion == nil || *h.KernelVersion != "6.8.0-45-generic" {
+		t.Errorf("kernel = %v", h.KernelVersion)
+	}
+	// Without osquery the native values are used.
+	h = Facts(Results{}, nat, "")
+	if h.OSRevision == nil || *h.OSRevision != "1" || h.KernelVersion == nil || *h.KernelVersion != "native" {
+		t.Errorf("native fallback: revision=%v kernel=%v", h.OSRevision, h.KernelVersion)
+	}
+}
