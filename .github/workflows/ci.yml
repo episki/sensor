@@ -58,6 +58,47 @@ jobs:
           go vet ./...
           go build -trimpath -o /dev/null ./cmd/episki-sensor
 
+  # Every package bundles a pinned osquery (packaging/osquery.lock). This
+  # fetches it the way a release does, checks the digests, and runs it the way
+  # the sensor does (-S, shell mode); on macOS it also builds the unsigned pkg.
+  bundled-osquery:
+    name: bundled osquery (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-amd64
+            bin: build/osquery/linux-amd64/osqueryd
+          - os: macos-latest
+            target: darwin
+            bin: build/osquery/darwin/osquery.app/Contents/MacOS/osqueryd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: fetch and verify
+        env:
+          TARGET: ${{ matrix.target }}
+        run: scripts/fetch-osquery.sh "$TARGET"
+      - name: run a query in shell mode
+        env:
+          BIN: ${{ matrix.bin }}
+        run: |
+          "$BIN" -S --version
+          "$BIN" -S --json --disable_extensions=true "SELECT version FROM osquery_info;"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: runner.os == 'macOS'
+        with:
+          go-version-file: go.mod
+      - name: build the macOS pkg (unsigned)
+        if: runner.os == 'macOS'
+        run: |
+          make build
+          packaging/macos/build-pkg.sh 0.0.0-ci bin/episki-sensor bin/episki-sensor.pkg
+          pkgutil --payload-files bin/episki-sensor.pkg | grep -qx './opt/episki-sensor/lib/osquery.app/Contents/MacOS/osqueryd'
+
   goreleaser-check:
     runs-on: ubuntu-latest
     steps:

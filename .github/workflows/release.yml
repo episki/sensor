@@ -99,6 +99,9 @@ jobs:
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           rm -f "$RUNNER_TEMP/installer.p12"
 
+      - name: fetch the pinned osquery (packaging/osquery.lock)
+        run: scripts/fetch-osquery.sh darwin
+
       - name: build .pkg (signed only when the installer identity is set)
         env:
           APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}

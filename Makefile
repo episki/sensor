@@ -3,7 +3,7 @@ STATICCHECK_VERSION ?= 2026.2.2
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/episki/sensor/internal/version.Version=$(VERSION)
 
-.PHONY: all build test fmt vet staticcheck cross snapshot clean
+.PHONY: all build test fmt vet staticcheck cross snapshot osquery clean
 
 all: test build
 
@@ -27,8 +27,12 @@ cross:
 		echo "$$os/$$arch"; GOOS=$$os GOARCH=$$arch CGO_ENABLED=0 $(GO) build -trimpath -o /dev/null ./cmd/episki-sensor || exit 1; \
 	done; done
 
+# The pinned osquery every package bundles (packaging/osquery.lock).
+osquery:
+	scripts/fetch-osquery.sh all
+
 snapshot:
 	goreleaser release --snapshot --clean --skip=publish,sign,docker
 
 clean:
-	rm -rf bin dist
+	rm -rf bin dist build

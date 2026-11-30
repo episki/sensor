@@ -46,11 +46,14 @@ them to that result on the device.
 
 ## How queries run
 
-One process per query: `osqueryi --json --disable_extensions=true "<sql>"`,
-60 s timeout (configurable), 32 MiB output cap, minimal environment, working
-directory and `$HOME` under the state dir. osquery extensions are disabled, so
-only built-in tables exist. osqueryi is looked for next to the sensor binary,
-then in osquery's standard install locations, never on `$PATH`. Whether found
+One process per query: `<osquery> -S --json --disable_extensions=true "<sql>"`
+(`-S` is osquery's shell mode; the packages bundle osquery's `osqueryd`
+binary, which would otherwise start as a daemon), 60 s timeout (configurable),
+32 MiB output cap, minimal environment, working directory and `$HOME` under
+the state dir. osquery extensions are disabled, so only built-in tables exist.
+osquery is looked for next to the sensor binary, then at the packages' bundled
+copy, then in osquery's standard install locations, never on `$PATH`
+([docs/packaging.md](packaging.md#bundled-osquery)). Whether found
 or configured, it is refused unless only root (or the sensor's own user) can
 change what the path names: on Unix the binary, every directory from `/` down
 and every symlink followed must have a trusted owner and not be writable by
