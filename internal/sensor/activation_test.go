@@ -219,3 +219,74 @@ func TestTheServersIntervalIsHonoured(t *testing.T) {
 		t.Fatal("an interval as long as the code's lifetime was accepted")
 	}
 }
+
+// A replacement `activate --begin` starts with its own timing: the old
+// approval's deadline and slow-down do not carry over, so a short-lived code
+// is polled at once rather than after its predecessor's interval.
+func TestAReplacedApprovalStartsItsOwnTiming(t *testing.T) {
+	h, s, pending, _ := newPendingHost(t)
+	ctx := context.Background()
+	h.core.DeviceInterval = 600
+	*pending = start(t, h)
+	h.core.SlowDownNext = true
+	s.Cycle(ctx) // slow_down: the next poll is 605 s away
+	if s.activationSlowdown == 0 {
+		t.Fatal("slow_down was not recorded")
+	}
+
+	h.core.DeviceInterval = 5
+	*pending = start(t, h) // replaced
+	polls := h.core.DevicePolls
+	h.now = h.now.Add(time.Second)
+	s.Cycle(ctx)
+	if h.core.DevicePolls != polls+1 {
+		t.Fatal("the new approval waited out the old one's deadline")
+	}
+	if s.activationSlowdown != 0 || s.activationCode != (*pending).DeviceCode {
+		t.Fatalf("slowdown = %v, code bound = %v", s.activationSlowdown, s.activationCode == (*pending).DeviceCode)
+	}
+	if !s.nextActivationPoll.Equal(h.now.Add(5 * time.Second)) {
+		t.Fatalf("next poll at %v, want the new interval", s.nextActivationPoll.Sub(h.now))
+	}
+}
+
+// The pending file going away clears the state, so a later approval that
+// happens to reuse nothing still starts fresh.
+func TestARemovedApprovalClearsItsTiming(t *testing.T) {
+	h, s, pending, _ := newPendingHost(t)
+	*pending = start(t, h)
+	s.Cycle(context.Background())
+	*pending = nil
+	s.Cycle(context.Background())
+	if s.activationCode != "" || !s.nextActivationPoll.IsZero() || s.activationHost != nil {
+		t.Fatal("state of a removed approval kept")
+	}
+}
+
+// A long approval interval does not hold back a deployment key: the service
+// still re-reads its sources about once a minute, without polling the
+// approval early.
+func TestALongApprovalIntervalStillReadsKeysEveryMinute(t *testing.T) {
+	h, s, pending, key := newPendingHost(t)
+	ctx := context.Background()
+	h.core.DeviceInterval = 600
+	*pending = start(t, h)
+	if wait := s.Cycle(ctx); wait > notEnrolledWait {
+		t.Fatalf("wait = %v, want at most %v", wait, notEnrolledWait)
+	}
+	polls := h.core.DevicePolls
+	h.now = h.now.Add(notEnrolledWait)
+	if wait := s.Cycle(ctx); wait > notEnrolledWait {
+		t.Fatalf("second wait = %v", wait)
+	}
+	if h.core.DevicePolls != polls {
+		t.Fatal("polled the approval before its interval")
+	}
+	*key = fakecore.NewDeploymentKey()
+	h.core.AddToken(*key, fakecore.Unlimited)
+	h.now = h.now.Add(notEnrolledWait)
+	s.Cycle(ctx)
+	if _, err := h.store.Load(); err != nil {
+		t.Fatalf("a key delivered during a long approval interval was not used: %v", err)
+	}
+}

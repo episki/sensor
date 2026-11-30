@@ -63,7 +63,11 @@ func (s *Sensor) selfEnroll(ctx context.Context, identity func(context.Context) 
 	t, err := e.Resolve()
 	if errors.Is(err, ErrNoEnrollmentKey) {
 		if wait, handled := s.pollPendingActivation(ctx); handled {
-			return wait
+			// The sources are re-read once a cycle, so a long approval
+			// interval must not hold back a deployment key delivered
+			// meanwhile. nextActivationPoll keeps the approval itself from
+			// being polled early.
+			return min(wait, notEnrolledWait)
 		}
 		s.d.Log.Warn("not enrolled; waiting for credentials, a deployment key or a browser approval", "store", s.d.Store.Location())
 		return Jitter(notEnrolledWait, 0.2, s.d.Rand)

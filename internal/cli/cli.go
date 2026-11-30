@@ -417,13 +417,15 @@ func cmdStatus(args []string, env Env) error {
 		out["enrolled"] = false
 		out["deployment_key"] = enrollSources(cfg, env).Describe()
 		if p, err := enrollsrc.LoadPending(cfg.StateDir); err != nil {
-			out["browser_approval"] = "unusable: " + err.Error()
+			// LoadPending rejects unknown fields, and the decoder names
+			// the field: a malformed file can put a device code in err.
+			out["browser_approval"] = "unusable: " + redact.String(err.Error())
 		} else if p != nil {
 			out["browser_approval"] = fmt.Sprintf("waiting for code %s at %s until %s", p.UserCode, p.VerificationURIComplete, p.ExpiresAt.Local().Format(time.RFC3339))
 		}
 	default:
 		out["enrolled"] = false
-		out["credentials_error"] = cerr.Error()
+		out["credentials_error"] = redact.String(cerr.Error())
 	}
 	if serr == nil {
 		out["state"] = st

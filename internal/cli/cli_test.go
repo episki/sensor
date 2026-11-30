@@ -424,6 +424,32 @@ func TestStatusRedactsAnUnusableKeySource(t *testing.T) {
 	}
 }
 
+// A malformed pending approval whose unknown field is a device code: the
+// decoder names the field, and status must not print it.
+func TestStatusRedactsAnUnusablePendingApproval(t *testing.T) {
+	te := newEnv(t)
+	cfg, _ := config.Load("", te.Getenv)
+	code := "epc_" + strings.Repeat("Q", 43)
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(cfg.StateDir, enrollsrc.PendingFileName)
+	if err := os.WriteFile(p, []byte(`{"`+code+`":"x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secureTestFile(t, p)
+	for _, args := range [][]string{{"status"}, {"status", "--json"}} {
+		te.out.Reset()
+		if rc := Main(args, te.Env); rc != 0 {
+			t.Fatalf("%v = %d: %s", args, rc, te.err.String())
+		}
+		out := te.out.String()
+		if !strings.Contains(out, "unusable") || strings.Contains(out, code[4:]) {
+			t.Fatalf("%v: %s", args, out)
+		}
+	}
+}
+
 // --from-file (the macOS installer's episki-sensor.json) is refused unless
 // the file is private to the sensor's user.
 func TestSetDeploymentKeyFromFile(t *testing.T) {

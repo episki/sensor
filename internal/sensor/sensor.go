@@ -149,6 +149,7 @@ type Sensor struct {
 	// (selfenroll.go).
 	nextEnrollTry time.Time
 	// A pending browser approval being polled (activation.go).
+	activationCode     string // the device code the fields below belong to
 	nextActivationPoll time.Time
 	activationSlowdown time.Duration
 	activationHost     *protocol.HostFacts
