@@ -69,7 +69,7 @@ var Checks = []Check{
 		Linux:   {"disk_encryption_linux", "mounts_linux"},
 	}},
 	{ID: "screen_lock", EvaluatedBy: "sensor", Platforms: map[string][]string{
-		Darwin: {"managed_policies", "screenlock"},
+		Darwin: {"managed_policies", "screenlock", "screensaver_idle", "display_sleep"},
 	}},
 	{ID: "antivirus", EvaluatedBy: "sensor", Platforms: map[string][]string{
 		Darwin:  {"processes", "xprotect_meta"},

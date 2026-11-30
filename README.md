@@ -8,10 +8,14 @@ install on your fleet.
 
 ## The transparency promise
 
-- **Read-only.** The only process the sensor ever starts is osquery, in shell
+- **Read-only.** The only program the sensor ever runs is osquery, in shell
   mode with a fixed argument list, to run a `SELECT`. Every package bundles a
   pinned, checksum-verified osquery, so there is nothing else to install. It
-  executes no commands, scripts or updates, and opens no listening port.
+  executes no commands, scripts or updates, and opens no listening port. On
+  macOS, the two queries macOS answers only inside a user's session (screen
+  lock, screen-saver idle time) run osquery as the logged-in user, through
+  the system's own `/bin/launchctl asuser` and `/usr/bin/sudo -n`: less
+  privilege, never more ([queries.md](docs/queries.md)).
 - **Files only under a default-deny allowlist.** When an episki admin asks for
   configuration files as evidence, the sensor reads only what a profile
   allows, never anything on its compiled-in hard deny (keys, shadow files,

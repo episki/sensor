@@ -21,7 +21,9 @@ Today it is `episki-baseline`:
 | mounts_linux | `SELECT * FROM mounts;` | 1 h | linux | which device holds `/` (posture) |
 | mounts_darwin | `SELECT * FROM mounts;` | 1 h | darwin | which volume is mounted at `/System/Volumes/Data` (posture) |
 | bitlocker_info | `SELECT * FROM bitlocker_info;` | 1 h | windows | BitLocker (posture) |
-| screenlock | `SELECT * FROM screenlock;` | 1 h | darwin | screen lock (posture) |
+| screenlock | `SELECT * FROM screenlock;` | 1 h | darwin, **as the logged-in user** | screen lock: password required, grace period (posture) |
+| screensaver_idle | `SELECT key, value, host FROM preferences WHERE domain = 'com.apple.screensaver';` | 1 h | darwin, **as the logged-in user** | seconds idle before the screen saver starts (posture) |
+| display_sleep | `SELECT key, subkey, value FROM preferences WHERE domain = '/Library/Preferences/com.apple.PowerManagement';` | 1 h | darwin | minutes idle before the display sleeps, per power source (posture) |
 | managed_policies | `SELECT * FROM managed_policies;` | 1 h | darwin | MDM-managed screen-lock and update settings (posture) |
 | software_update_prefs | `SELECT * FROM preferences WHERE domain = 'com.apple.SoftwareUpdate';` | 1 h | darwin | automatic update settings (posture) |
 | alf | `SELECT * FROM alf;` | 1 h | darwin | application firewall (posture) |
@@ -65,6 +67,34 @@ configured and the reparse-resolved path, must be owned by SYSTEM,
 Administrators or TrustedInstaller with no ACE letting anyone else replace
 them. The resolved path is what runs. Without osqueryi the sensor still checks
 in with native facts and `osquery_version: null`.
+
+### Queries run as the logged-in user
+
+A few macOS settings are readable only inside the logged-in user's session.
+Run from the sensor's launchd daemon, osquery's `screenlock` table returns
+nothing, and `preferences` reads root's defaults rather than the user's (the
+screen saver's idle time is a per-user ByHost preference). The server marks
+those queries `run_as: console_user`, and the sensor runs them as:
+
+```
+/bin/launchctl asuser <uid> /usr/bin/sudo -n -u #<uid> -- <osquery> -S --json --disable_extensions=true "<sql>"
+```
+
+- `<uid>` is the owner of `/dev/console`. Below 500 (root at the login
+  window, Setup Assistant's `_mbsetupuser`) means nobody is logged in: the
+  query is not run and counts as run with no rows, and a check that needs it
+  reports `error`.
+- `launchctl asuser` joins the user's login session, which `screenlock`
+  needs; `sudo -n -u` then drops to the user, which `preferences` needs.
+  Both are SIP-protected system binaries named by absolute path. `sudo`
+  resolves the user's groups through Open Directory (directory accounts
+  included) and never prompts (`-n`); root needs no password under the
+  default sudoers.
+- The same guard and binary check apply, and osquery's output comes back to
+  the sensor over a pipe: the user cannot hand the sensor a result.
+- The chain runs in its own process group, which a timeout kills whole.
+- `run_as` only ever lowers privilege. Any other value, or `console_user`
+  off macOS, refuses the query rather than running it as the sensor.
 
 ## The local guard (default deny)
 

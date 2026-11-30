@@ -1,7 +1,10 @@
 // Package osquery runs osquery's interactive shell one query at a time:
 // `<osquery> -S --json --disable_extensions=true "<sql>"`, with a timeout, an
-// output cap, a minimal environment and a fixed argv. It is the only process
-// the sensor service ever starts.
+// output cap, a minimal environment and a fixed argv. It is the only program
+// the sensor service ever runs. On macOS a query the server marks
+// `run_as: console_user` runs it behind two fixed system wrappers,
+// /bin/launchctl and /usr/bin/sudo, to run as the logged-in user
+// (console.go, console_darwin.go); nothing else is ever executed.
 //
 // -S selects shell mode explicitly. The packages bundle osquery's own binary,
 // which on macOS and Linux is named osqueryd and would otherwise start as a
@@ -109,6 +112,24 @@ func (r *Runner) exec(ctx context.Context, args ...string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return r.start(ctx, launch{bin: bin, args: args, home: r.WorkDir, ownWorkDir: true})
+}
+
+// launch is one osqueryi process: the binary and its arguments, optionally
+// behind a fixed wrapper argv (console_user queries, console_darwin.go).
+type launch struct {
+	wrapper []string
+	bin     string
+	args    []string
+	// home is $HOME and, when set, the working directory.
+	home string
+	// ownWorkDir creates home (0700) first: the sensor's own state dir.
+	ownWorkDir bool
+	// configure adjusts the command before it starts (process group, cancel).
+	configure func(*exec.Cmd)
+}
+
+func (r *Runner) start(ctx context.Context, l launch) ([]byte, error) {
 	timeout := r.Timeout
 	if timeout <= 0 {
 		timeout = 60 * time.Second
@@ -116,12 +137,18 @@ func (r *Runner) exec(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = minimalEnv(r.WorkDir)
-	if r.WorkDir != "" {
-		if err := os.MkdirAll(r.WorkDir, 0o700); err == nil {
-			cmd.Dir = r.WorkDir
+	argv := append(append(append([]string{}, l.wrapper...), l.bin), l.args...)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = minimalEnv(l.home)
+	if l.home != "" {
+		if !l.ownWorkDir {
+			cmd.Dir = l.home
+		} else if err := os.MkdirAll(l.home, 0o700); err == nil {
+			cmd.Dir = l.home
 		}
+	}
+	if l.configure != nil {
+		l.configure(cmd)
 	}
 	cmd.Stdin = nil
 	max := r.MaxOutput
@@ -134,7 +161,7 @@ func (r *Runner) exec(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.Stderr = stderr
 	cmd.WaitDelay = 5 * time.Second
 
-	err = cmd.Run()
+	err := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("osqueryi timed out after %s", timeout)
 	}

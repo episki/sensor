@@ -223,30 +223,142 @@ func isStackedDevice(dev string) bool {
 
 // ───────────────────────────── screen lock (macOS) ─────────────────────────────
 
+// The screen locks when the screen saver starts or the display sleeps,
+// whichever comes first, plus the grace period before a password is asked
+// for. An MDM profile's values win over the user's; without one, screenlock
+// and screensaver_idle are the logged-in user's (run_as console_user) and
+// display_sleep is system-wide.
 func screenLock(_ string, rows map[string][]osquery.Row) (string, string, map[string]any) {
 	managed := managedValues(rows["managed_policies"], "com.apple.screensaver")
+	idle := screenSaverIdle(rows["screensaver_idle"])
+	display := displaySleep(rows["display_sleep"])
 	if ask, ok := managed["askforpassword"]; ok {
 		if !truthy(ask) {
 			return Fail, "The screen saver does not ask for a password (MDM profile).", map[string]any{"lock_enabled": false, "managed": true}
 		}
-		idle, idleOK := intValue(managed["idletime"])
 		delay, delayOK := intValue(managed["askforpassworddelay"])
-		if !delayOK {
+		if !delayOK || delay < 0 {
 			delay = 0
 		}
-		if !idleOK || idle <= 0 {
-			return Error, "The screen saver asks for a password, but the MDM profile sets no idle time, so the lock timeout is not known.", nil
+		if v, ok := intValue(managed["idletime"]); ok && v >= 0 {
+			idle = lockTrigger{seconds: v, known: true}
 		}
-		return Pass, fmt.Sprintf("The screen locks after %d seconds idle (MDM profile).", idle+delay), map[string]any{"lock_enabled": true, "timeout_seconds": idle + delay, "managed": true}
+		return lockTimeout(delay, idle, display, true)
 	}
-	if sl := rows["screenlock"]; len(sl) > 0 {
-		row := sl[0]
-		if row["enabled"] != "1" || row["grace_period"] == "-1" {
-			return Fail, "The screen lock does not require a password.", map[string]any{"lock_enabled": false, "managed": false}
+	sl := rows["screenlock"]
+	if len(sl) == 0 {
+		return Error, "Screen-lock settings were not readable: no MDM profile sets them, and no one was logged in at the console when the sensor last read the user's settings.", nil
+	}
+	row := sl[0]
+	if row["enabled"] != "1" || row["grace_period"] == "-1" {
+		return Fail, "The screen lock does not require a password.", map[string]any{"lock_enabled": false, "managed": false}
+	}
+	grace, ok := intValue(row["grace_period"])
+	if !ok || grace < 0 {
+		return Error, "The screen lock requires a password, but its grace period is not readable.", nil
+	}
+	return lockTimeout(grace, idle, display, false)
+}
+
+// lockTrigger is one way the screen lock starts: seconds idle, 0 for never.
+type lockTrigger struct {
+	seconds int
+	known   bool
+}
+
+func (t lockTrigger) starts() bool { return t.known && t.seconds > 0 }
+
+// screenSaverIdle reads com.apple.screensaver idleTime (seconds; 0 = never),
+// the per-host value first, as macOS itself does.
+func screenSaverIdle(rows []osquery.Row) lockTrigger {
+	for _, host := range []string{"current", "any"} {
+		for _, r := range rows {
+			if strings.EqualFold(r["key"], "idleTime") && strings.EqualFold(r["host"], host) {
+				if v, ok := intValue(r["value"]); ok && v >= 0 {
+					return lockTrigger{seconds: v, known: true}
+				}
+			}
 		}
-		return Error, "The screen lock requires a password, but the idle time before it starts is readable only from an MDM profile.", nil
 	}
-	return Error, "Screen-lock settings are not readable: osquery reads them from an MDM profile or a logged-in user's session.", nil
+	return lockTrigger{}
+}
+
+// displaySleep reads PowerManagement's Display Sleep Timer (minutes; 0 =
+// never) for every power source and keeps the worst: a laptop on AC with the
+// display never sleeping does not lock on display sleep, whatever the battery
+// setting says.
+func displaySleep(rows []osquery.Row) lockTrigger {
+	worst := lockTrigger{}
+	for _, r := range rows {
+		if !strings.EqualFold(r["subkey"], "Display Sleep Timer") {
+			continue
+		}
+		m, ok := intValue(r["value"])
+		if !ok || m < 0 {
+			continue
+		}
+		switch {
+		case !worst.known:
+			worst = lockTrigger{seconds: m * 60, known: true}
+		case m == 0 || worst.seconds == 0:
+			worst.seconds = 0
+		case m*60 > worst.seconds:
+			worst.seconds = m * 60
+		}
+	}
+	return worst
+}
+
+// lockTimeout: the earliest trigger plus delay. An unknown trigger cannot
+// make the lock later than a known one, so one known trigger bounds it; with
+// neither known, or the only known one off, the timeout is not known.
+func lockTimeout(delay int, idle, display lockTrigger, managed bool) (string, string, map[string]any) {
+	source := ""
+	if managed {
+		source = " (MDM profile)"
+	}
+	observed := map[string]any{"lock_enabled": true, "managed": managed, "grace_period_seconds": delay}
+	var parts []string
+	if idle.known {
+		observed["screensaver_idle_seconds"] = idle.seconds
+		parts = append(parts, triggerText("the screen saver starts", idle))
+	}
+	if display.known {
+		observed["display_sleep_seconds"] = display.seconds
+		parts = append(parts, triggerText("the display sleeps", display))
+	}
+	switch {
+	case idle.known && display.known && !idle.starts() && !display.starts():
+		return Fail, "The screen asks for a password but never locks on its own: the screen saver and display sleep are both off" + source + ".", observed
+	case !idle.starts() && !display.starts():
+		return Error, "The screen asks for a password, but when it locks is not known: " + unknownText(idle, display) + ".", nil
+	}
+	start := 0
+	for _, t := range []lockTrigger{idle, display} {
+		if t.starts() && (start == 0 || t.seconds < start) {
+			start = t.seconds
+		}
+	}
+	observed["timeout_seconds"] = start + delay
+	return Pass, fmt.Sprintf("The screen locks after at most %d seconds idle%s: %s, then a %d-second grace period.", start+delay, source, strings.Join(parts, "; "), delay), observed
+}
+
+func triggerText(what string, t lockTrigger) string {
+	if t.seconds == 0 {
+		return what + ": never"
+	}
+	return fmt.Sprintf("%s after %d seconds", what, t.seconds)
+}
+
+func unknownText(idle, display lockTrigger) string {
+	switch {
+	case !idle.known && !display.known:
+		return "neither the screen saver's idle time nor display sleep is readable"
+	case !idle.known:
+		return "display sleep is off and the screen saver's idle time is not readable"
+	default:
+		return "the screen saver is off and display sleep is not readable"
+	}
 }
 
 // ───────────────────────────── antivirus / EDR ─────────────────────────────

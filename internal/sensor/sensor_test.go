@@ -3,6 +3,7 @@ package sensor
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,24 @@ type fakeRunner struct {
 	panic   bool
 	// docker and dockerPorts are what the Docker queries return.
 	docker, dockerPorts []osquery.Row
+	// asUser records the queries run as the console user; noConsole makes
+	// them fail as with nobody logged in.
+	asUser    []string
+	noConsole bool
+}
+
+func (f *fakeRunner) RunAsConsoleUser(ctx context.Context, sql string) ([]osquery.Row, error) {
+	f.mu.Lock()
+	f.asUser = append(f.asUser, sql)
+	noConsole := f.noConsole
+	f.mu.Unlock()
+	if noConsole {
+		return nil, osquery.ErrNoConsoleUser
+	}
+	if strings.Contains(sql, "screenlock") {
+		return []osquery.Row{{"enabled": "1", "grace_period": "300"}}, nil
+	}
+	return f.Run(ctx, sql)
 }
 
 func (f *fakeRunner) Available() error {
@@ -641,6 +660,83 @@ func TestRefusedSoftwareQueryBlocksTheSnapshot(t *testing.T) {
 	}
 	if s.softwareReady() {
 		t.Fatal("software reported ready with an applicable query refused")
+	}
+}
+
+func TestCheckRunAs(t *testing.T) {
+	cases := []struct {
+		runAs, platform string
+		ok              bool
+	}{
+		{"", posture.Darwin, true},
+		{"", posture.Linux, true},
+		{protocol.RunAsConsoleUser, posture.Darwin, true},
+		{protocol.RunAsConsoleUser, posture.Linux, false},
+		{protocol.RunAsConsoleUser, posture.Windows, false},
+		{"root", posture.Darwin, false},
+		{"Console_User", posture.Darwin, false},
+	}
+	for _, c := range cases {
+		if err := CheckRunAs(c.runAs, c.platform); (err == nil) != c.ok {
+			t.Errorf("CheckRunAs(%q, %q) = %v, want ok=%v", c.runAs, c.platform, err, c.ok)
+		}
+	}
+}
+
+// A console_user query runs through RunAsConsoleUser, never Run; with nobody
+// logged in it ran and returned nothing; an unknown run_as is refused, not
+// run as the sensor.
+func TestRunAsConsoleUserQueries(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	schedule := func(runAs string) *protocol.Config {
+		cfg := &protocol.Config{}
+		cfg.Osquery.Schedule = []protocol.ScheduledQuery{
+			{Name: "screenlock", Query: "SELECT * FROM screenlock;", Interval: 60, Platform: "all", RunAs: runAs},
+		}
+		return cfg
+	}
+	start := func(runAs string) *Sensor {
+		s := New(h.deps)
+		if err := s.ensureCreds(); err != nil {
+			t.Fatal(err)
+		}
+		s.detectOsquery(ctx)
+		s.cfg = schedule(runAs)
+		return s
+	}
+
+	s := start(protocol.RunAsConsoleUser)
+	s.runDueQueries(ctx)
+	qs := s.queryState["screenlock"]
+	if runtime.GOOS != "darwin" {
+		if qs.Refused == "" || len(h.runner.asUser) != 0 {
+			t.Fatalf("console_user off macOS must be refused: %+v", qs)
+		}
+		return
+	}
+	if len(h.runner.asUser) != 1 || h.runner.ranAny("screenlock") {
+		t.Fatalf("ran as user %v; as the sensor: %v", h.runner.asUser, h.runner.ranAny("screenlock"))
+	}
+	if qs.Error != "" || qs.Rows != 1 {
+		t.Fatalf("query state: %+v", qs)
+	}
+
+	h.runner.noConsole = true
+	s = start(protocol.RunAsConsoleUser)
+	s.runDueQueries(ctx)
+	if qs := s.queryState["screenlock"]; qs.Error != "" || qs.Rows != 0 {
+		t.Fatalf("nobody logged in is a run with no rows, not a failure: %+v", qs)
+	}
+	if rows, ok := s.results["screenlock"]; !ok || len(rows) != 0 {
+		t.Fatalf("results: %v %v", rows, ok)
+	}
+
+	h.runner.asUser = nil
+	s = start("root")
+	s.runDueQueries(ctx)
+	if qs := s.queryState["screenlock"]; qs.Refused == "" || len(h.runner.asUser) != 0 || h.runner.ranAny("screenlock") {
+		t.Fatalf("unknown run_as must be refused: %+v", qs)
 	}
 }
 

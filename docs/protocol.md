@@ -197,6 +197,11 @@ URL.
 
 - `platform` is `darwin`, `linux`, `windows` or `all`.
 - `interval` is seconds between runs of that query (the sensor floors it at 60).
+- `run_as` (optional) is `console_user`: run the query as the user logged in
+  at the console, in their login session, instead of as the sensor (macOS
+  only; [queries.md](queries.md#queries-run-as-the-logged-in-user)). It only
+  lowers privilege. Any other value, or `console_user` off macOS, refuses the
+  query. With nobody logged in the query counts as run, with no rows.
 - `policy_version` is a digest of the whole config. The sensor caches the
   config and refetches only when a check-in response carries a different
   `policy_version`.
@@ -420,7 +425,7 @@ mirrors it in `internal/posture` and pins it with
 | check_id | macOS | Windows | Linux |
 |---|---|---|---|
 | `disk_encryption` | `disk_encryption` + `mounts_darwin` (FileVault on for the volume mounted at `/System/Volumes/Data`, else `/`; no such mount or no row for its device is `error`) | `bitlocker_info` (protection on for C:) | `disk_encryption_linux` + `mounts_linux` (root's own device encrypted, LVM on LUKS included when osquery ties the LV to its crypt device; a stacked root it cannot tie to one while another device is encrypted is `error`) |
-| `screen_lock` | `managed_policies` + `screenlock` (MDM profile: password required, idle time + delay as `timeout_seconds`) | na | na |
+| `screen_lock` | `managed_policies` + `screenlock` + `screensaver_idle` + `display_sleep`. Password required (MDM profile, else the logged-in user's `screenlock`), then `timeout_seconds` = the earlier of the screen saver's idle time (MDM, else the user's ByHost `idleTime`) and display sleep (the worst power source), plus the grace period (MDM delay, else `screenlock.grace_period`). One known trigger bounds it; both off is `fail`; neither known, or nobody logged in and no MDM profile, is `error` | na | na |
 | `antivirus` | `processes` + `xprotect_meta` (a known AV/EDR process, or XProtect as built-in) | `windows_security_products` (an antivirus product On) | `processes_linux` (a known AV/EDR process) |
 | `password_manager` | `apps` (exact bundle id, or app name) | `programs` (product name, alone or followed by a version) | `deb_packages` + `rpm_packages` (exact package name) |
 | `os_updates` | `managed_policies` + `software_update_prefs` (automatic check and security updates on) | `windows_security_center` (`autoupdate` Good) | na |
@@ -627,5 +632,7 @@ and containers / Kubernetes (EAOS-320) are all specified above.
 Remote actions on a host (remediation) are a possible future feature. If they
 come, they will be off by default per host, approval-gated in episki, signed
 by the server and verified by the sensor, and blockable by local policy that
-the server cannot override. v1 contains no code for them: the only process the
-sensor starts is osquery, in shell mode (`-S`), with a fixed argv.
+the server cannot override. v1 contains no code for them: the only program the
+sensor runs is osquery, in shell mode (`-S`), with a fixed argv (on macOS,
+`run_as: console_user` queries run it behind the fixed system wrappers
+`/bin/launchctl asuser` and `/usr/bin/sudo -n`).
