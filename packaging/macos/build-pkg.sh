@@ -9,6 +9,13 @@
 # Apple silicon, macOS 12 or later. packaging/macos/build-uninstall-pkg.sh
 # builds the matching payload-free uninstaller.
 #
+# Opened in Installer, it shows the episki wordmark in the sidebar, a welcome
+# page (what the sensor reads, and that installing accepts episki's Terms of
+# Service and Privacy Policy, linked) and a conclusion page (approve in the
+# browser, or nothing to do). All from packaging/macos/resources/
+# (packaging/branding/render.sh draws the artwork). Command-line and MDM
+# installs show no pages.
+#
 # Installs:
 #   /opt/episki-sensor/bin/episki-sensor
 #   /opt/episki-sensor/lib/osquery.app        (osquery's own signed bundle, pinned)
@@ -89,6 +96,10 @@ cat > "$WORK/distribution.xml" <<XML
 <installer-gui-script minSpecVersion="2">
   <title>episki sensor</title>
   <organization>com.episki</organization>
+  <welcome file="welcome.html" mime-type="text/html"/>
+  <conclusion file="conclusion.html" mime-type="text/html"/>
+  <background file="background.tiff" alignment="bottomleft" scaling="none"/>
+  <background-darkAqua file="background-dark.tiff" alignment="bottomleft" scaling="none"/>
   <options customize="never" require-scripts="true" rootVolumeOnly="true" hostArchitectures="x86_64,arm64"/>
   <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
   <volume-check>
@@ -111,7 +122,8 @@ cat > "$WORK/distribution.xml" <<XML
 XML
 
 UNSIGNED="$WORK/unsigned.pkg"
-productbuild --distribution "$WORK/distribution.xml" --package-path "$WORK/components" "$UNSIGNED"
+productbuild --distribution "$WORK/distribution.xml" --package-path "$WORK/components" \
+  --resources "$HERE/resources" "$UNSIGNED"
 
 if [ -n "${APPLE_INSTALLER_IDENTITY:-}" ]; then
   productsign --sign "$APPLE_INSTALLER_IDENTITY" "$UNSIGNED" "$OUT"

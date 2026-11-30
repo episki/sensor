@@ -52,6 +52,26 @@ To upgrade: change `packaging/osquery.lock` (the comment at its top shows how
 to get the digests), run `scripts/fetch-osquery.sh all`, and let CI's
 `bundled osquery` jobs run the new binaries.
 
+## Installer branding
+
+Opened by hand, both installers show episki's logo and, before installing,
+that installing accepts episki's
+[Terms of Service](https://episki.com/terms) and
+[Privacy Policy](https://episki.com/privacy) (linked, never a copy, so they
+are always the current ones):
+
+- **macOS** (`packaging/macos/resources/`): the wordmark in the Installer
+  sidebar (light and dark), a welcome page (what the sensor reads, the terms)
+  and a conclusion page (approve in the browser, or nothing to do).
+- **Windows** (`packaging/windows/`): episki's banner and welcome artwork in
+  place of WiX's, the terms on the *Connect to episki* page, and the episki
+  icon and site in Add/Remove Programs.
+
+MDM, Intune, Group Policy and other silent installs show no installer pages.
+The artwork is drawn from the brand sources in `packaging/branding/` (copied
+from episki/core) by `packaging/branding/render.sh`; the outputs are
+committed, so building a package needs no image tools.
+
 ## Signing
 
 A **final release** (tag `vX.Y.Z`) is signed on every platform or not built:

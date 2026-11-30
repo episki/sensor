@@ -57,6 +57,7 @@ wix build "$(winpath "$HERE/episki-sensor.wxs")" \
   -d "Version=$MSI_VERSION" \
   -d "BinDir=$(winpath "$BIN_DIR")" \
   -d "OsqueryDir=$(winpath "$OSQ_DIR")" \
+  -d "BrandDir=$(winpath "$HERE")" \
   -d "LicenseDir=$(winpath "$REPO/packaging/third_party/osquery")" \
   -o "$(winpath "$OUT")"
 echo "built $OUT ($ARCH, ProductVersion $MSI_VERSION)"
