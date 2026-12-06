@@ -475,7 +475,11 @@ func antivirus(platform string, rows map[string][]osquery.Row) (string, string, 
 		}
 		return Pass, "Running: " + strings.Join(products, ", ") + ".", map[string]any{"products": capNames(products), "third_party_count": len(third)}
 	case Windows:
-		if !wscListsAntivirus(rows["windows_security_products"]) && windowsServerInputs(rows) {
+		// Without an antivirus product from Security Center, the server
+		// inputs decide; a known AV / EDR process alone is enough to pass,
+		// whether or not the services and registry queries ran.
+		if !wscListsAntivirus(rows["windows_security_products"]) &&
+			(windowsServerInputs(rows) || len(runningProducts(rows["processes_windows"])) > 0) {
 			return windowsServerAntivirus(rows)
 		}
 		var on, off []string

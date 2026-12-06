@@ -158,6 +158,81 @@ func TestWindowsServerRegistryRefused(t *testing.T) {
 	}
 }
 
+// Without the services query, or without the service's row, the registry
+// alone cannot pass the firewall or updates; a confirmed failure still fails.
+func TestWindowsServerServiceUnknown(t *testing.T) {
+	failed := serverInputs(healthyRegistry, nil)
+	failed["windows_posture_services"] = Query{Err: "query failed"}
+	noRows := serverInputs(healthyRegistry, []osquery.Row{svc("WinDefend", "AUTO_START", "RUNNING")})
+	for name, in := range map[string]Inputs{"services failed": failed, "no service row": noRows} {
+		for _, check := range []string{"firewall", "os_updates"} {
+			if r := one(t, Windows, check, in); r.Status != Error {
+				t.Errorf("%s, %s: got %s %q, want error", name, check, r.Status, r.Details)
+			}
+		}
+	}
+	off := serverInputs(labRegistry, nil)
+	off["windows_posture_services"] = Query{Err: "query failed"}
+	for _, check := range []string{"firewall", "os_updates"} {
+		if r := one(t, Windows, check, off); r.Status != Fail {
+			t.Errorf("%s: off in the registry still fails: %s %q", check, r.Status, r.Details)
+		}
+	}
+}
+
+// Antivirus fails only when both paths rule protection out; missing evidence
+// for either one is an error, and either one confirmed passes.
+func TestWindowsServerAntivirusEvidence(t *testing.T) {
+	rtpOff := append(append([]osquery.Row(nil), healthyRegistry...), reg(defenderRTP, "1"))
+
+	noProcs := serverInputs(rtpOff, healthyServices)
+	noProcs["processes_windows"] = Query{Err: "query failed"}
+	if r := one(t, Windows, "antivirus", noProcs); r.Status != Error || !strings.Contains(r.Details, "processes") {
+		t.Errorf("processes failed: %s %q", r.Status, r.Details)
+	}
+
+	for _, q := range []string{"windows_posture_services", "windows_posture_registry"} {
+		in := serverInputs(rtpOff, healthyServices)
+		in[q] = Query{Err: "query failed"}
+		if r := one(t, Windows, "antivirus", in); r.Status != Error || !strings.Contains(r.Details, "Defender") {
+			t.Errorf("%s failed: %s %q", q, r.Status, r.Details)
+		}
+	}
+
+	// Defender's absence is known from the services list alone.
+	noDefender := serverInputs(nil, []osquery.Row{svc("MpsSvc", "AUTO_START", "RUNNING")})
+	noDefender["windows_posture_registry"] = Query{Err: "refused by the guard"}
+	if r := one(t, Windows, "antivirus", noDefender); r.Status != Fail || !strings.Contains(r.Details, "not installed") {
+		t.Errorf("Defender not installed: %s %q", r.Status, r.Details)
+	}
+
+	// Defender confirmed on passes even when the process list failed.
+	defenderOn := serverInputs(healthyRegistry, healthyServices)
+	defenderOn["processes_windows"] = Query{Err: "query failed"}
+	if r := one(t, Windows, "antivirus", defenderOn); r.Status != Pass {
+		t.Errorf("Defender on: %s %q", r.Status, r.Details)
+	}
+}
+
+// A known EDR process passes even when only the process list ran.
+func TestWindowsServerProcessOnlyEDR(t *testing.T) {
+	in := Inputs{
+		"windows_security_center":   ran(wscServer),
+		"windows_security_products": ran(),
+		"windows_posture_registry":  Query{Err: "refused by the guard"},
+		"windows_posture_services":  Query{Err: "query failed"},
+		"processes_windows":         ran(osquery.Row{"name": "CSFalconService.exe"}),
+	}
+	if r := one(t, Windows, "antivirus", in); r.Status != Pass || !strings.Contains(r.Details, "CrowdStrike Falcon") {
+		t.Errorf("got %s %q", r.Status, r.Details)
+	}
+	// With no known process, Security Center's empty list still decides.
+	in["processes_windows"] = ran(osquery.Row{"name": "explorer.exe"})
+	if r := one(t, Windows, "antivirus", in); r.Status != Fail {
+		t.Errorf("no EDR: got %s %q", r.Status, r.Details)
+	}
+}
+
 // A Windows client keeps Security Center's verdict, whatever the registry
 // says, and a core without the new queries changes nothing.
 func TestWindowsClientKeepsSecurityCenter(t *testing.T) {
