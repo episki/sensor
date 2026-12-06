@@ -29,7 +29,7 @@ Today it is `episki-baseline`:
 | alf | `SELECT * FROM alf;` | 1 h | darwin | application firewall (posture) |
 | windows_security_center | `SELECT * FROM windows_security_center;` | 1 h | windows | firewall / update health (posture) |
 | windows_security_products | `SELECT * FROM windows_security_products;` | 1 h | windows | antivirus products and state (posture) |
-| windows_posture_services | `SELECT name, start_type, status FROM services WHERE name IN ('MpsSvc', 'WinDefend', 'wuauserv');` | 1 h | windows | firewall, Defender and Windows Update service state, where Security Center is absent (posture) |
+| windows_posture_services | `SELECT name, start_type, status FROM services;` | 1 h | windows | service names and state (MpsSvc, WinDefend, wuauserv are read), where Security Center is absent (posture; never the service binary path) |
 | windows_posture_registry | the [pinned registry query](#pinned-queries) | 1 h | windows | firewall, Defender real-time protection and Windows Update policy switches, where Security Center is absent (posture) |
 | processes_windows | `SELECT name, path FROM processes;` | 1 h | windows | running AV / EDR where Security Center is absent (posture; names and paths only) |
 | iptables | `SELECT * FROM iptables;` | 1 h | linux | firewall rules (posture) |

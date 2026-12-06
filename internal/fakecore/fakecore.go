@@ -534,7 +534,7 @@ var Pack = []map[string]any{
 	{"name": "processes_linux", "query": "SELECT name, path FROM processes;", "interval": 3600, "platform": "linux", "description": "Running process names."},
 	{"name": "xprotect_meta", "query": "SELECT * FROM xprotect_meta;", "interval": 21600, "platform": "darwin", "description": "XProtect definitions."},
 	{"name": "windows_security_products", "query": "SELECT * FROM windows_security_products;", "interval": 3600, "platform": "windows", "description": "Antivirus products."},
-	{"name": "windows_posture_services", "query": "SELECT name, start_type, status FROM services WHERE name IN ('MpsSvc', 'WinDefend', 'wuauserv');", "interval": 3600, "platform": "windows", "description": "Firewall, Defender and Windows Update service state."},
+	{"name": "windows_posture_services", "query": "SELECT name, start_type, status FROM services;", "interval": 3600, "platform": "windows", "description": "Firewall, Defender and Windows Update service state."},
 	{"name": "windows_posture_registry", "query": sqlguard.WindowsPostureRegistryQuery, "interval": 3600, "platform": "windows", "description": "Firewall, Defender and Windows Update switches (pinned paths)."},
 	{"name": "processes_windows", "query": "SELECT name, path FROM processes;", "interval": 3600, "platform": "windows", "description": "Running process names."},
 	{"name": "users", "query": "SELECT * FROM users;", "interval": 3600, "platform": "all", "description": "Local accounts."},
