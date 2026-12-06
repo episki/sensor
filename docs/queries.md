@@ -29,6 +29,9 @@ Today it is `episki-baseline`:
 | alf | `SELECT * FROM alf;` | 1 h | darwin | application firewall (posture) |
 | windows_security_center | `SELECT * FROM windows_security_center;` | 1 h | windows | firewall / update health (posture) |
 | windows_security_products | `SELECT * FROM windows_security_products;` | 1 h | windows | antivirus products and state (posture) |
+| windows_posture_services | `SELECT name, start_type, status FROM services WHERE name IN ('MpsSvc', 'WinDefend', 'wuauserv');` | 1 h | windows | firewall, Defender and Windows Update service state, where Security Center is absent (posture) |
+| windows_posture_registry | the [pinned registry query](#pinned-queries) | 1 h | windows | firewall, Defender real-time protection and Windows Update policy switches, where Security Center is absent (posture) |
+| processes_windows | `SELECT name, path FROM processes;` | 1 h | windows | running AV / EDR where Security Center is absent (posture; names and paths only) |
 | iptables | `SELECT * FROM iptables;` | 1 h | linux | firewall rules (posture) |
 | processes, processes_linux | `SELECT name, path FROM processes;` | 1 h | darwin; linux | running AV / EDR (posture; names and paths only, never command lines) |
 | xprotect_meta | `SELECT * FROM xprotect_meta;` | 6 h | darwin | built-in XProtect present (posture) |
@@ -119,6 +122,7 @@ Denied tables:
   `azure_instance_tags`
 - **arbitrary file content / paths:** `file`, `hash`, `magic`, `yara`,
   `augeas`, `plist`, `extended_attributes`, `carves`, `carve`, `registry`
+  (except the one [pinned query](#pinned-queries))
 - **secrets and credentials:** `keychain_items`, `keychain_acls`,
   `process_envs`, `docker_container_envs`, `shell_history`,
   `authorized_keys`, `user_ssh_keys`, `known_hosts`, `ssh_configs`,
@@ -140,3 +144,27 @@ view would be a separate, reviewed addition.
 The match is deliberately coarse: an identifier equal to a denied table name
 refuses the query even when it is a column alias. A false positive costs one
 query; a false negative could cost the host's secrets.
+
+### Pinned queries
+
+One query may name a denied table: its whole text is compiled into the guard
+(`internal/sqlguard/pinned.go`), and the server's query runs only when it
+equals that text byte for byte. A different path, an extra path, a pattern,
+other columns, a second statement, even other spacing makes it an ordinary
+query again, and the guard refuses it for naming `registry`. So the server
+can read these values and no other part of the registry.
+
+`windows_posture_registry` reads twelve machine-wide DWORD switches, for the
+Windows posture checks where Windows Security Center does not exist
+(Windows Server). No user hive, no secret, no wildcard:
+
+| Value under `HKEY_LOCAL_MACHINE\` | Used for |
+|---|---|
+| `SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\{DomainProfile,StandardProfile,PublicProfile}\EnableFirewall` | each firewall profile on or off |
+| `SOFTWARE\Policies\Microsoft\WindowsFirewall\{DomainProfile,PrivateProfile,PublicProfile}\EnableFirewall` | the same, set by Group Policy (wins over the local value) |
+| `SOFTWARE\Microsoft\Windows Defender\Real-Time Protection\DisableRealtimeMonitoring` | Defender real-time protection off |
+| `SOFTWARE\Policies\Microsoft\Windows Defender\Real-Time Protection\DisableRealtimeMonitoring` | the same, by Group Policy |
+| `SOFTWARE\Policies\Microsoft\Windows Defender\DisableAntiSpyware` | Defender turned off by Group Policy |
+| `SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU\{NoAutoUpdate,AUOptions,UseWUServer}` | automatic updates off, notify-only, or managed by WSUS |
+
+`episki-sensor queries` prints the exact text.
