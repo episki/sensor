@@ -93,8 +93,17 @@ func evaluateOne(c Check, platform string, in Inputs, now time.Time) Result {
 // evaluator can do without: a core whose pack predates them (screen_lock's
 // two lock triggers came after its MDM path) must still let an MDM profile
 // decide, and one trigger failing still leaves the other to bound the lock.
+//
+// The Windows Server inputs (windowsserver.go) are optional for the same
+// reason: Windows Security Center answers on Windows clients, so a client
+// must not turn to error while a core or sensor that predates them is still
+// deployed, and a sensor that refuses the pinned registry query still reads
+// what it can.
 var optionalInputs = map[string]map[string]bool{
 	"screen_lock": {"screensaver_idle": true, "display_sleep": true},
+	"antivirus":   {"windows_posture_services": true, "windows_posture_registry": true, "processes_windows": true},
+	"os_updates":  {"windows_posture_services": true, "windows_posture_registry": true},
+	"firewall":    {"windows_posture_services": true, "windows_posture_registry": true},
 }
 
 func errorResult(r Result, details string) Result {
@@ -422,12 +431,31 @@ var knownProducts = map[string]string{
 	"com.paloaltonetworks.cortexxdr": "Palo Alto Cortex XDR",
 	"traps_pmd":                      "Palo Alto Cortex XDR",
 	"wazuh-agentd":                   "Wazuh",
+	// Windows process names, without ".exe" (runningProducts strips it).
+	// Microsoft Defender Antivirus is not here: its engine runs even with
+	// real-time protection off, so windowsServerAntivirus reads its settings.
+	"csfalconservice":     "CrowdStrike Falcon",
+	"sentinelservicehost": "SentinelOne",
+	"mssense":             "Microsoft Defender for Endpoint",
+	"sophosfilescanner":   "Sophos",
+	"sedservice":          "Sophos",
+	"repmgr":              "VMware Carbon Black",
+	"cyserver":            "Palo Alto Cortex XDR",
+	"ekrn":                "ESET",
+	"epsecurityservice":   "Bitdefender",
+	"mbamservice":         "Malwarebytes",
+	"ccsvchost":           "Symantec Endpoint Protection",
+	"mfemms":              "Trellix (McAfee)",
+	"cylancesvc":          "Cylance",
+	"huntressagent":       "Huntress",
+	"wazuh-agent":         "Wazuh",
 }
 
 func runningProducts(rows []osquery.Row) []string {
 	seen := map[string]bool{}
 	for _, p := range rows {
-		if prod, ok := knownProducts[strings.ToLower(strings.TrimSpace(p["name"]))]; ok {
+		name := strings.ToLower(strings.TrimSpace(p["name"]))
+		if prod, ok := knownProducts[strings.TrimSuffix(name, ".exe")]; ok {
 			seen[prod] = true
 		}
 	}
@@ -447,6 +475,13 @@ func antivirus(platform string, rows map[string][]osquery.Row) (string, string, 
 		}
 		return Pass, "Running: " + strings.Join(products, ", ") + ".", map[string]any{"products": capNames(products), "third_party_count": len(third)}
 	case Windows:
+		// Without an antivirus product from Security Center, the server
+		// inputs decide; a known AV / EDR process alone is enough to pass,
+		// whether or not the services and registry queries ran.
+		if !wscListsAntivirus(rows["windows_security_products"]) &&
+			(windowsServerInputs(rows) || len(runningProducts(rows["processes_windows"])) > 0) {
+			return windowsServerAntivirus(rows)
+		}
 		var on, off []string
 		third := 0
 		for _, p := range rows["windows_security_products"] {
@@ -602,6 +637,9 @@ func osUpdates(platform string, rows map[string][]osquery.Row) (string, string, 
 	switch platform {
 	case Windows:
 		wsc := rows["windows_security_center"]
+		if !wscDecides(wsc, "autoupdate") && windowsServerInputs(rows) {
+			return windowsServerUpdates(rows)
+		}
 		if len(wsc) == 0 {
 			return Error, "Windows Security Center reported nothing.", nil
 		}
@@ -658,6 +696,9 @@ func firewall(platform string, rows map[string][]osquery.Row) (string, string, m
 		return Error, "The application firewall's state is unknown.", nil
 	case Windows:
 		wsc := rows["windows_security_center"]
+		if !wscDecides(wsc, "firewall") && windowsServerInputs(rows) {
+			return windowsServerFirewall(rows)
+		}
 		if len(wsc) == 0 {
 			return Error, "Windows Security Center reported nothing.", nil
 		}

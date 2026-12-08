@@ -73,7 +73,7 @@ var Checks = []Check{
 	}},
 	{ID: "antivirus", EvaluatedBy: "sensor", Platforms: map[string][]string{
 		Darwin:  {"processes", "xprotect_meta"},
-		Windows: {"windows_security_products"},
+		Windows: {"windows_security_products", "windows_posture_services", "windows_posture_registry", "processes_windows"},
 		Linux:   {"processes_linux"},
 	}},
 	{ID: "password_manager", EvaluatedBy: "sensor", Platforms: map[string][]string{
@@ -95,11 +95,11 @@ var Checks = []Check{
 	}},
 	{ID: "os_updates", EvaluatedBy: "sensor", Platforms: map[string][]string{
 		Darwin:  {"managed_policies", "software_update_prefs"},
-		Windows: {"windows_security_center"},
+		Windows: {"windows_security_center", "windows_posture_services", "windows_posture_registry"},
 	}},
 	{ID: "firewall", EvaluatedBy: "sensor", Platforms: map[string][]string{
 		Darwin:  {"alf"},
-		Windows: {"windows_security_center"},
+		Windows: {"windows_security_center", "windows_posture_services", "windows_posture_registry"},
 		Linux:   {"iptables"},
 	}},
 	{ID: "local_admins", EvaluatedBy: "sensor", Platforms: map[string][]string{

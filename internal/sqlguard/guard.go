@@ -175,6 +175,11 @@ func Check(query string) error {
 	if len(query) > MaxQueryBytes {
 		return fmt.Errorf("query longer than %d bytes", MaxQueryBytes)
 	}
+	// A pinned query (pinned.go) is fixed text reviewed here; nothing the
+	// server can vary reaches osquery through it.
+	if isPinned(query) {
+		return nil
+	}
 	trimmed := strings.TrimLeft(query, " \t\r\n")
 	// The query is one argv element to osqueryi; it must never look like a flag.
 	if trimmed == "" || !isIdentStart(trimmed[0]) {

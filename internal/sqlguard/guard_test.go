@@ -23,6 +23,8 @@ var baselinePack = []string{
 	"SELECT * FROM alf;",
 	"SELECT * FROM windows_security_center;",
 	"SELECT * FROM iptables;",
+	"SELECT name, start_type, status FROM services;",
+	"SELECT name, path FROM processes;",
 	"SELECT id, name, image, image_id, state, privileged, started_at FROM docker_containers;",
 	"SELECT id, type, port, host_ip, host_port FROM docker_container_ports;",
 }

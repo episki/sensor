@@ -37,7 +37,10 @@
         "xprotect_meta"
       ],
       "windows": [
-        "windows_security_products"
+        "windows_security_products",
+        "windows_posture_services",
+        "windows_posture_registry",
+        "processes_windows"
       ],
       "linux": [
         "processes_linux"
@@ -93,7 +96,9 @@
         "software_update_prefs"
       ],
       "windows": [
-        "windows_security_center"
+        "windows_security_center",
+        "windows_posture_services",
+        "windows_posture_registry"
       ]
     }
   },
@@ -105,7 +110,9 @@
         "alf"
       ],
       "windows": [
-        "windows_security_center"
+        "windows_security_center",
+        "windows_posture_services",
+        "windows_posture_registry"
       ],
       "linux": [
         "iptables"

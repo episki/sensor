@@ -588,7 +588,7 @@ func cmdQueries(args []string, env Env) error {
 		}
 	}
 	if o.JSON {
-		out := map[string]any{"queries": lines, "denied_tables": sqlguard.DeniedTables(), "denied_patterns": sqlguard.DeniedPatterns(), "denied_columns": sqlguard.DeniedColumns()}
+		out := map[string]any{"queries": lines, "denied_tables": sqlguard.DeniedTables(), "denied_patterns": sqlguard.DeniedPatterns(), "denied_columns": sqlguard.DeniedColumns(), "pinned_queries": sqlguard.PinnedQueries()}
 		if server != nil {
 			out["policy_version"] = server.PolicyVersion
 		}
@@ -629,6 +629,10 @@ func cmdQueries(args []string, env Env) error {
 	fmt.Fprintf(env.Stdout, "  and any table matching: %s\n", strings.Join(sqlguard.DeniedPatterns(), ", "))
 	fmt.Fprintln(env.Stdout, "Columns it refuses to read:")
 	for _, d := range sqlguard.DeniedColumns() {
+		fmt.Fprintf(env.Stdout, "  %s\n", d)
+	}
+	fmt.Fprintln(env.Stdout, "The only queries that may name a denied table, and only as this exact text:")
+	for _, d := range sqlguard.PinnedQueries() {
 		fmt.Fprintf(env.Stdout, "  %s\n", d)
 	}
 	return nil
