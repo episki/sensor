@@ -14,6 +14,7 @@
 | Windows | `sc.exe` install script (`packaging/windows/install-service.ps1`), the no-MSI fallback | done |
 | Windows | Authenticode signing (`episki-sensor.exe`, both MSIs) with Azure Artifact Signing, RFC 3161 timestamped, checked with `Get-AuthenticodeSignature`; `osqueryi.exe` keeps osquery's own signature | done; required on final releases |
 | all | `install.sh` (macOS, Linux) and `install.ps1` (Windows): download, verify against `checksums.txt`, install, save the deployment key | done |
+| all | supply-chain proof without signing credentials: GitHub artifact attestation (SLSA build provenance) for every asset and a keyless Sigstore signature of `checksums.txt` (`checksums.txt.sigstore.json`), made by the `checksums` job ([Verify a download](#verify-a-download)) | done |
 | all | stable asset names (`releases/latest/download/<name>`, listed in [deployment.md](deployment.md#downloads)) and one `checksums.txt` covering every asset, written by release.yml's `checksums` job | done |
 | Linux amd64/arm64 | binaries, `.deb`, `.rpm` (nfpm) with the bundled osquery and a hardened systemd unit | done |
 | Docker | `ghcr.io/episki/sensor` multi-arch, distroless/static, non-root | done; `run` reports the container's own facts (no osqueryi in the image) |
@@ -96,3 +97,37 @@ The Apple team id the workflow expects is `APPLE_TEAM_ID` at the top of
 release.yml (`652X3X3JGK`, episki LLC).
 
 Releases are created as drafts; a maintainer publishes after checking them.
+
+### Verify a download
+
+Every release also carries proof that its files were built by this
+repository's release workflow from a `v*` tag. It needs no credentials of
+ours, so it is there on every release, including those built before the
+Apple and Azure signing secrets exist, and it is independent of them. The
+`checksums` job makes both from the files as they are in the release:
+
+- a **GitHub artifact attestation** (SLSA build provenance) for every file
+  in `checksums.txt` and for `checksums.txt` itself;
+- `checksums.txt.sigstore.json`: a keyless **Sigstore** signature of
+  `checksums.txt`, whose certificate names `release.yml` at the tag.
+
+Check any one file with the [GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify episki-sensor-linux-amd64.deb --repo episki/sensor
+```
+
+Or check `checksums.txt` with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/),
+then every file you downloaded against it:
+
+```sh
+cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/episki/sensor/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+sha256sum -c --ignore-missing checksums.txt   # older macOS: shasum -a 256 -c --ignore-missing checksums.txt
+```
+
+`install.sh` and `install.ps1` check the package's SHA-256 against
+`checksums.txt` but do not verify its signature; that stays a manual step.

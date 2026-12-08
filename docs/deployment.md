@@ -41,6 +41,7 @@ release never changes:
 | `install.sh`, `install.ps1` | one-line install scripts |
 | `episki-sensor.mobileconfig` | macOS configuration profile template |
 | `checksums.txt` | SHA-256 of every file in the release |
+| `checksums.txt.sigstore.json` | Sigstore signature of `checksums.txt` ([how to verify](packaging.md#verify-a-download)) |
 
 Each release also carries the same files under versioned names
 (`episki-sensor_<version>_…`). For a specific version use

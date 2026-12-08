@@ -65,9 +65,12 @@ Every package includes osquery; there is nothing else to install. Download
 from [Releases](https://github.com/episki/sensor/releases) (the latest
 release's files are always at
 `https://github.com/episki/sensor/releases/latest/download/<name>`) and verify
-against `checksums.txt`. To push the sensor to many devices with Intune, SCCM,
-BigFix, Group Policy, Jamf or another MDM, see
-[docs/deployment.md](docs/deployment.md).
+against `checksums.txt`. Each file it lists also has a GitHub build
+attestation (`gh attestation verify <file> --repo episki/sensor`), and
+`checksums.txt` has a Sigstore signature; see
+[Verify a download](docs/packaging.md#verify-a-download). To push the sensor
+to many devices with Intune, SCCM, BigFix, Group Policy, Jamf or another MDM,
+see [docs/deployment.md](docs/deployment.md).
 
 **Windows:** run `episki-sensor-windows-x64.msi` (or `-arm64.msi`). It installs
 `episki-sensor.exe` and the bundled `osqueryi.exe` under
