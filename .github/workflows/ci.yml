@@ -201,3 +201,23 @@ jobs:
           go-version-file: go.mod
       - name: actionlint
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  # One check that stands for this workflow, under the same name in every
+  # episki repo, so an org ruleset can require it. It must always run and fail
+  # by itself: GitHub reads a skipped required check as passing.
+  ci-ok:
+    if: always()
+    needs: [test, build, bundled-osquery, windows-msi, goreleaser-check, actionlint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every required job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          bad="$(jq -r '[to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"] | join(", ")' <<< "$NEEDS")"
+          if [ -n "$bad" ]; then
+            echo "::error::Not passing: $bad"
+            exit 1
+          fi
