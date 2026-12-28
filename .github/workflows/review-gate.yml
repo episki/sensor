@@ -21,8 +21,8 @@ name: review-gate
 #
 # ONE REVIEW PER PR, NOT PER PUSH. The gate passes once the reviewer has
 # reviewed the PR at any commit. Copilot reviews when the PR opens or leaves
-# draft (the `Automatic Copilot code review` ruleset must have "review new
-# pushes" OFF, or a later review can land after auto-merge has merged), and
+# draft (the org's `Copilot review for default branch` ruleset must have "review
+# new pushes" OFF, or a later review can land after auto-merge has merged), and
 # every later push passes here at once, covered by CI. After a substantial
 # rework, request Copilot again from the PR's Reviewers menu; its threads
 # still block the merge until resolved.

@@ -101,7 +101,7 @@
 #     else's reply arrives as its author, without its text);
 #   - the thread tools and the rulebook come from the default branch, never
 #     from the PR;
-#   - the `main` ruleset: required checks, the review gate, resolved threads;
+#   - the rulesets on `main`: required checks, the review gate, resolved threads;
 #   - the PAT's own scope. Keep it a fine-grained PAT on THIS repository only,
 #     with Contents, Pull requests and Actions write and nothing more.
 
