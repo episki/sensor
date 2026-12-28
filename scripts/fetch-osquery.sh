@@ -13,7 +13,7 @@
 # Downloaded archives are kept in <outdir>/.cache, but every run re-checks the
 # cached archive's SHA-256 (downloading it again if it does not match) and
 # unpacks it afresh, so the output is always exactly the pinned bytes.
-# Needs curl, tar, unzip and sha256sum or shasum.
+# Needs curl, tar, unzip (or 7z) and sha256sum or shasum.
 set -eu
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -83,7 +83,14 @@ fetch() {
       ;;
     windows-*)
       # The zip's top directory is named after the asset.
-      unzip -q -j "$work/$asset" '*/Program Files/osquery/osqueryi.exe' -d "$dir"
+      # GitHub's Windows runners no longer ship unzip, but do ship 7z. It runs
+      # inside $work so that it is never handed a Unix-style path.
+      if command -v unzip >/dev/null 2>&1; then
+        unzip -q "$work/$asset" '*/Program Files/osquery/osqueryi.exe' -d "$work"
+      else
+        (cd "$work" && 7z x -y "$asset" >/dev/null)
+      fi
+      cp "$work"/*/"Program Files/osquery/osqueryi.exe" "$dir/osqueryi.exe"
       test -f "$dir/osqueryi.exe"
       ;;
   esac
