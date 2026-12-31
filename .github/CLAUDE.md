@@ -75,26 +75,24 @@ but nothing is enforced and nothing merges itself.
    (read-only default `GITHUB_TOKEN`); *Allow GitHub Actions to create and
    approve pull requests* on (Dependabot approvals use `GITHUB_TOKEN`); fork
    PR workflows *Require approval for all external contributors*.
-6. **A `main` protection ruleset** (Settings → Rules → Rulesets), targeting
-   the default branch: require a pull request (approvals optional: a
-   required approval blocks the hand-off for a sole maintainer), require
-   conversation resolution, block force pushes and deletion, and require
-   these status checks, pinned to the GitHub Actions app:
-   - `test (ubuntu-latest)`, `test (macos-latest)`, `test (windows-latest)`
-   - `build linux/amd64`, `build linux/arm64`, `build darwin/amd64`,
-     `build darwin/arm64`, `build windows/amd64`, `build windows/arm64`
-   - `bundled osquery (ubuntu-latest)`, `bundled osquery (macos-latest)`,
-     `windows msi`
-   - `goreleaser-check`, `actionlint`
-   - `govulncheck`, `secret-scan`, `dependency-review`
+6. **Rulesets on `main`.** Most of the rules come from the episki org's
+   rulesets, which already cover this repo and which nobody can bypass: a pull
+   request with every review thread resolved, squash merge, linear history, no
+   force push or deletion, and the checks `ci-ok`, `secret-scan` and
+   `copilot-review`. `ci-ok` stands for every job in `ci.yml`: to make a new
+   job block merges, add it to `ci-ok`'s `needs`.
+
+   This repository's own `main protection` ruleset (Settings → Rules →
+   Rulesets) adds what the org's can't:
+   - the status checks `govulncheck`, `dependency-review` and
+     `guardrails-review`, pinned to the GitHub Actions app
    - a *Require code scanning results* rule for CodeQL (default setup posts
      `CodeQL`, not per-language jobs), with explicit blocking thresholds:
      *Security alerts* **High or higher** and *Alerts* **Errors**. A CodeQL
      run that finds something still succeeds, so this rule, not a status
      check, is what keeps auto-merge from landing a PR over a new finding
-   - `copilot-review`, `guardrails-review`
 
-   Add each one only after the workflow that posts it is on `main`, or every
+   Add a check only after the workflow that posts it is on `main`, or every
    open PR blocks on a check nothing posts.
 7. **CodeQL**: default setup on (Go and actions, extended suite). It is
    already on; that is why the repo has no `codeql.yml`.
@@ -102,6 +100,6 @@ but nothing is enforced and nothing merges itself.
    → Code security).
 9. **Zenable**: add `episki/sensor` to the AI Guardrails app's repository
    selection, then do step 2.
-10. **Copilot code review**: the `Automatic Copilot code review` ruleset
-    already covers this repo; keep *Review new pushes* **off**, or a review
+10. **Copilot code review**: the org's `Copilot review for default branch`
+    ruleset already covers this repo; keep *Review new pushes* **off**, or a review
     can land after auto-merge has merged.
